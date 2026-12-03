@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DJ Crate</title>
+  <meta name="description" content="One sentence for search results. Hmmmmmmm. An app to download your music and get it ready for DJing.">
+  <meta property="og:title" content="DJ Crate">
+  <meta property="og:description" content="One sentence for link previews. Hmmmmmmm. An app to download your music and get it ready for DJing.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://adriatogi.github.io/DJ-Crate/">
+  <meta property="og:image" content="https://adriatogi.github.io/DJ-Crate/assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="#top">
+      <img src="assets/logo.png" alt="" width="32" height="32">
+      <span>DJ Crate</span>
+    </a>
+    <nav class="nav">
+      <a href="#news">News</a>
+      <a href="#features">Features</a>
+      <a href="#how">How it works</a>
+      <a href="#install">Install</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/Adriatogi/DJ-Crate">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <!-- Announcements: newest first. Copy an <li> to add one. -->
+  <section id="news" class="news">
+    <div class="wrap">
+      <h2>Announcements</h2>
+      <ul class="news-list">
+        <li>
+          <time datetime="2026-12-02">Dec 2, 2026</time>
+          <p><strong>DJ Crate 1.0 is public!</strong> The first public release is out: download it for Mac below. <a href="https://github.com/Adriatogi/DJ-Crate/releases/latest">Release notes</a></p>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="hero">
+    <div class="wrap">
+      <div class="hero-head">
+        <img class="hero-logo" src="assets/logo.png" alt="DJ Crate logo" width="64" height="64">
+        <h1>Yo! This is DJ Crate.</h1>
+      </div>
+      <p class="lead">
+        An app to download your music and get it ready for DJing.
+      </p>
+      <p class="get">
+        <a class="btn" href="https://github.com/Adriatogi/DJ-Crate/releases/latest">Download for Mac</a>
+        <span class="small muted">macOS 13+ · Apple Silicon · Free &amp; open source <span id="version" class="version"></span></span>
+      </p>
+    </div>
+  </section>
+
+  <section id="features" class="section">
+    <div class="wrap">
+      <h2>What it does</h2>
+      <div class="features">
+        <article class="feature">
+          <h3>Your playlists become crates</h3>
+          <p>So, ideally, you'd have a Spotify playlist that has songs you'd want downloaded. These playlists then become crates in the app, and you can explore them, export them, etc. But, you can also make your own crates, with your own downloads. We're also planning (and I think we already do) to support SoundCloud, and other platforms.</p>
+        </article>
+        <article class="feature">
+          <h3>Pick the exact link</h3>
+          <p>Honestly the main reason I made this is because spotdl would always pick the wrong link. So now, we have filters and put you in control. And make it very easy even if you do download the wrong version. (We also tell you if you downloaded a clean version by accident!)</p>
+        </article>
+        <article class="feature">
+          <h3>Downloads MP3s</h3>
+          <p>So then after downloading, like we said over there ← you'd export it as an XML that Rekordbox then imports. But, at the end of the day, you'll have 1 folder, with all your songs as mp3. So you can use it for whatever. I should probably add folder export too though.</p>
+        </article>
+        <article class="feature">
+          <h3>Cutting</h3>
+          <p>So you can visually add notes to songs and stuff. It's cute, try it out.</p>
+        </article>
+        <article class="feature">
+          <h3>Set Setter</h3>
+          <p>You can also build sets with the app. So you don't have to do it in a notes app. Although technically, we are.</p>
+        </article>
+        <article class="feature">
+          <h3>Works with your software</h3>
+          <p>I built this with Rekordbox in mind. But as I develop, we'll support other apps too. Just had to satisfy this Rekordbox monopoly that exists out here.</p>
+        </article>
+      </div>
+      <p class="supports">Supports <strong>Spotify</strong> and <strong>Rekordbox</strong>, with more coming</p>
+    </div>
+  </section>
+
+  <section id="how" class="section">
+    <div class="wrap">
+      <h2>How it works</h2>
+      <ol class="steps">
+        <li><strong>Import a playlist.</strong> It becomes a crate with each song's title, artists, album, cover and length.</li>
+        <li><strong>Pick a link for each song.</strong> Paste one, use Find (it highlights the result whose length matches the original and warns about other versions), or Auto-fill.</li>
+        <li><strong>Download.</strong> Each song becomes a tagged <code>Title - Artist.mp3</code> in one library folder.</li>
+        <li><strong>Bring it into your DJ software and prep.</strong> Add notes, Cutting and sets; send crates and sets over as playlists.</li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="install" class="section">
+    <div class="wrap">
+      <h2>Install</h2>
+      <ol class="install">
+        <li><a href="https://github.com/Adriatogi/DJ-Crate/releases/latest">Download the latest <code>.zip</code></a> from GitHub Releases.</li>
+        <li>Unzip it (double-click in Finder).</li>
+        <li>Drag <strong>DJ Crate.app</strong> into <strong>Applications</strong>.</li>
+        <li>Open it. The first time, macOS says <em>"Apple could not verify 'DJ Crate' is free of malware…"</em>. Click <strong>Done</strong>.</li>
+        <li>Open <strong>System Settings → Privacy &amp; Security</strong>, scroll down and click <strong>Open Anyway</strong> next to DJ Crate, then enter your password. You only do this once.</li>
+        <li>If macOS asks for Keychain access (where your logins are kept), click <strong>Always Allow</strong>. This also happens only once.</li>
+      </ol>
+      <details class="faq">
+        <summary>Why does macOS say that?</summary>
+        <p>macOS shows that warning for any app that isn't signed with a paid Apple Developer account ($99/year) and I ain't paying that! At least not yet ...</p>
+      </details>
+      <p class="muted">Requires macOS 13 or later on an Apple Silicon Mac. Developers and Intel Macs: use the <a href="https://github.com/Adriatogi/DJ-Crate#for-developers">install script in the README</a>, which builds from source.</p>
+    </div>
+  </section>
+
+  <section id="faq" class="section">
+    <div class="wrap">
+      <h2>FAQ</h2>
+      <details class="faq">
+        <summary>Is it free?</summary>
+        <p>Yeeeeeeeeeee, OSS! No ads, no tracking, no bs. Star it on GitHub though, that'd be cool. Or tell a friend, honestly that's even better.</p>
+      </details>
+      <details class="faq">
+        <summary>What is your favorite music?</summary>
+        <p>Rap and Hip-Hop. Is rap and hip-hop different? I don't know, would an instrumental fall within rap or hip-hop?</p>
+      </details>
+      <details class="faq">
+        <summary>Was AI used to create this?</summary>
+        <p>Yeah ... Not cause I want to, but really no other way I would've done this. Imagine having to hand-write all of this? I ain't got that time. I work a 9-5. Also, no AI is run in the app, so no worries there.</p>
+      </details>
+      <details class="faq">
+        <summary>Why is it called DJ Crate?</summary>
+        <p>Because it makes you DJ Great! ...</p>
+      </details>
+      <details class="faq">
+        <summary>Does it work on Windows?</summary>
+        <p>Uhmmmmmmmmmmmmm. Yeah I should probably do that. Sorry.</p>
+      </details>
+      <details class="faq">
+        <summary>Will DJ Crate make me a better DJ?</summary>
+        <p>Nope!</p>
+      </details>
+      <details class="faq">
+        <summary>Can it pick my next song for me?</summary>
+        <p>Also nope!</p>
+      </details>
+      <details class="faq">
+        <summary>Why not just use spotdl?</summary>
+        <p>I dare you.</p>
+      </details>
+      <details class="faq">
+        <summary>Can I request a feature?</summary>
+        <p>yeah actually, add it as an issue on GitHub. Or create a PR! 80% chance I'll accept the PR. 5% chance I'll read the issue and actually do it. 30% chance I've forgotten about this.</p>
+      </details>
+      <details class="faq">
+        <summary>Who made this?</summary>
+        <p>I did. Along with my friend. And you can too! Just make a pull request. Imagine that, you can say you've worked on this app. And then tell all your friends about it. Screw it, add it to your resume. Idc</p>
+      </details>
+      <details class="faq">
+        <summary>Does it work with Serato, Traktor, Apple Music, Ableton or FL Studio?</summary>
+        <p>We'll get there. We'll get there. But you do get a folder with all your songs as mp3. So maybe, idk yet.</p>
+      </details>
+    </div>
+  </section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>
+      <a href="https://github.com/Adriatogi/DJ-Crate/blob/main/LICENSE">GPL-3.0</a> ·
+      <a href="https://github.com/Adriatogi/DJ-Crate">GitHub</a> ·
+      <a href="https://github.com/Adriatogi/DJ-Crate#readme">Docs</a>
+    </p>
+  </div>
+</footer>
+
+<script src="site.js" defer></script>
+</body>
+</html>
