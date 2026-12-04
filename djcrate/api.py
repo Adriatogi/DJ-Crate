@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, autofill, backup, cleancheck, config, cookies, edits, trash, cutting, db, genius, libraries, library, rekordbox, setboard, spotify, tags, tools, updates, yt_search, ytmusic
+from . import __version__, artists, autofill, backup, cleancheck, config, cookies, edits, trash, cutting, db, genius, libraries, library, rekordbox, setboard, spotify, tags, tools, updates, yt_search, ytmusic
 from .config import DEFAULT_LIBRARY, LOG_DIR, get_port, update_config
 from .downloader import DownloadManager, valid_link
 from .errors import AppError
@@ -164,6 +164,8 @@ def _onboarding(conn) -> dict:
         "asked": db.get_setting(conn, "onboarding_asked") == "1",
         "dismissed": db.get_setting(conn, "onboarding_dismissed") == "1",
         "skipped_rekordbox": db.get_setting(conn, "onboarding_skip_rekordbox") == "1",
+        "skipped_edits": db.get_setting(conn, "onboarding_skip_edits") == "1",
+        "edits": one("SELECT count(*) FROM tracks WHERE is_edit = 1"),
         "playlists": one("SELECT count(*) FROM crates WHERE kind = 'spotify'"),
         "linked": one(f"SELECT count(*) FROM tracks t WHERE coalesce(t.source_url, '') <> '' AND {db.ACTIVE}"),
         "downloaded": one(f"SELECT count(*) FROM tracks t WHERE t.download_status = 'done' AND {db.ACTIVE}"),
@@ -180,6 +182,7 @@ class OnboardingBody(BaseModel):
     dismissed: bool | None = None
     asked: bool | None = None
     skipped_rekordbox: bool | None = None
+    skipped_edits: bool | None = None
 
 
 @app.post("/api/onboarding")
@@ -191,6 +194,8 @@ def set_onboarding(body: OnboardingBody, conn=Depends(get_conn)):
             db.set_setting(conn, "onboarding_asked", "1" if body.asked else "0")
         if body.skipped_rekordbox is not None:
             db.set_setting(conn, "onboarding_skip_rekordbox", "1" if body.skipped_rekordbox else "0")
+        if body.skipped_edits is not None:
+            db.set_setting(conn, "onboarding_skip_edits", "1" if body.skipped_edits else "0")
     return _onboarding(conn)
 
 
@@ -594,6 +599,14 @@ def list_tracks(view: str = "smart:all", q: str = "", mytag: str = "", conn=Depe
             sql = (f"SELECT t.*, j.*, ct.removed_from_source, ct.position FROM crate_tracks ct JOIN tracks t ON t.id = ct.track_id "
                    f"{JOB_JOIN} WHERE ct.crate_id = ? AND ct.removed_from_source = 0 AND {db.ACTIVE}{search} ORDER BY ct.position")
             params = [crate_id, *params_search]
+    elif view.startswith(("artist:", "scene:")):
+        kind, _, ident = view.partition(":")
+        if not ident.isdigit():
+            raise AppError("not_found", "Unknown view.", 404)
+        ids = artists.track_ids(conn, int(ident)) if kind == "artist" else artists.scene_track_ids(conn, int(ident))
+        sql = (f"SELECT t.*, j.* FROM tracks t {JOB_JOIN} WHERE {db.ACTIVE} AND t.id IN ({placeholders(ids)}){search} "
+               "ORDER BY t.artists COLLATE NOCASE, t.title COLLATE NOCASE")
+        params = [*ids, *params_search]
     else:
         key = view.split(":", 1)[1] if ":" in view else "all"
         if key in db.BINS:   # Trash / Hidden: newest first
@@ -625,6 +638,8 @@ def add_track(body: NewTrack, conn=Depends(get_conn)):
         raise AppError("invalid_url", "That isn't a YouTube/SoundCloud/Bandcamp link.")
     with db.tx(conn):
         tid, created = db.upsert_track(conn, {"title": title, "artists": body.artists.strip(), "album": body.album.strip(), "is_manual": 1})
+        if created:
+            artists.auto_link(conn, tid)
         if url:
             conn.execute("UPDATE tracks SET source_url = coalesce(nullif(source_url, ''), ?) WHERE id = ?", (url, tid))
         if body.crate_id:
@@ -676,6 +691,15 @@ def update_track(track_id: int, body: TrackPatch, conn=Depends(get_conn)):
         if "title" in changes or "artists" in changes:
             t = conn.execute("SELECT title, artists FROM tracks WHERE id = ?", (track_id,)).fetchone()
             conn.execute("UPDATE tracks SET norm_key = ? WHERE id = ?", (db.norm_key(t["title"], t["artists"]), track_id))
+        # Artist links follow your edits, except exact ones from Spotify and ones you set yourself.
+        if "artists" in changes and not conn.execute(
+                "SELECT 1 FROM track_artists WHERE track_id = ? AND source IN ('spotify', 'manual') AND role <> 'remixer'", (track_id,)).fetchone():
+            conn.execute("DELETE FROM track_artists WHERE track_id = ? AND source = 'parsed'", (track_id,))
+            artists.auto_link(conn, track_id)
+            artists.cleanup(conn)
+        elif "remixer" in changes:
+            artists.link_remixer(conn, track_id)
+            artists.cleanup(conn)
     updated = db.get_track(conn, track_id)
     if changes.get("source_url"):
         clean_checker.wake()
@@ -1133,6 +1157,7 @@ def spotify_import(body: ImportBody, conn=Depends(get_conn)):
         ids, new = [], 0
         for meta in data["tracks"]:
             tid, created = db.upsert_track(conn, meta)
+            artists.link_spotify(conn, tid, meta.get("artist_list") or [])
             ids.append(tid)
             new += created
         db.add_to_crate(conn, crate_id, ids, from_source=True)
@@ -1153,7 +1178,12 @@ def resync(crate_id: int, conn=Depends(get_conn)):
         _on_spotify_error(e)
         raise
     with db.tx(conn):
-        fetched = [db.upsert_track(conn, meta)[0] for meta in data["tracks"]]
+        fetched = []
+        for meta in data["tracks"]:
+            tid = db.upsert_track(conn, meta)[0]
+            artists.link_spotify(conn, tid, meta.get("artist_list") or [])   # exact IDs replace guessed links
+            fetched.append(tid)
+        artists.cleanup(conn)
         current = {r["track_id"]: (bool(r["removed_from_source"]), bool(r["from_source"])) for r in conn.execute(
             "SELECT track_id, removed_from_source, from_source FROM crate_tracks WHERE crate_id = ?", (crate_id,))}
         plan = spotify.plan_resync(current, fetched)
@@ -1451,6 +1481,15 @@ def rekordbox_export(body: ExportBody, conn=Depends(get_conn)):
     return rekordbox.status(conn)
 
 
+@app.post("/api/rekordbox/export/now")
+def rekordbox_export_now(conn=Depends(get_conn)):
+    """Write `DJ Crate for Rekordbox.xml` right now, instead of waiting for the next automatic update."""
+    if db.get_setting(conn, "rekordbox_export_on") != "1":
+        raise AppError("export_off", "Turn on “Send my crates & sets to Rekordbox” first.", 400)
+    rekordbox.write_export(state, conn)
+    return rekordbox.status(conn)
+
+
 @app.post("/api/rekordbox/export/reveal")
 def rekordbox_export_reveal(conn=Depends(get_conn)):
     p = rekordbox.export_path()
@@ -1567,6 +1606,14 @@ def export_folder(body: ExportFolderBody, conn=Depends(get_conn)):
     plan = library.export_plan(state, conn, body.crate_id)
     if not plan:
         raise AppError("empty", "Nothing downloaded in this crate yet.")
+    return _start_export(plan, dest)
+
+
+def _start_export(plan, dest: Path) -> dict:
+    if _export_job.get("running"):
+        raise AppError("busy", "An export is already running.")
+    if not plan:
+        raise AppError("empty", "Nothing downloaded to export yet.")
     _export_job.clear()
     _export_job.update(running=True, done=0, total=len(plan), result=None, error=None)
 
@@ -1583,6 +1630,29 @@ def export_folder(body: ExportFolderBody, conn=Depends(get_conn)):
     import threading
     threading.Thread(target=run, name="export-folder", daemon=True).start()
     return dict(_export_job)
+
+
+@app.get("/api/music_apps")
+def list_music_apps():
+    return {"apps": tools.music_apps()}
+
+
+class OpenInBody(BaseModel):
+    app: str      # the app's path, from /api/music_apps
+
+
+@app.post("/api/tracks/{track_id}/open_in")
+def open_track_in(track_id: int, body: OpenInBody, conn=Depends(get_conn)):
+    """Open a song in Logic (or another music app) to make an edit."""
+    if body.app not in [a["path"] for a in tools.music_apps()]:
+        raise AppError("not_found", "That app isn't installed.", 404)
+    t = db.get_track(conn, track_id)
+    p = state.abs_path(t["file_rel_path"]) if t and t.get("file_rel_path") else None
+    if not p or not p.is_file():
+        raise AppError("missing_file", "This song has no file to open — download it first.", 404)
+    tools.open_with(body.app, p)
+    edits.folder(state).mkdir(exist_ok=True)
+    return {"ok": True, "edits_folder": str(edits.folder(state))}
 
 
 @app.get("/api/edits")
@@ -1629,6 +1699,221 @@ def open_edits_folder():
     d.mkdir(exist_ok=True)
     tools.reveal(d)
     return {"folder": str(d)}
+
+
+# ---------------------------------------------------------------- artists & scenes
+
+@app.get("/api/artists")
+def list_artists_route(q: str = "", scene: int | None = None, sort: str = "name", conn=Depends(get_conn)):
+    no_artist = conn.execute(f"SELECT count(*) FROM tracks t WHERE {db.ACTIVE} AND {db.SMART_CRATES['no_artist'][1]}").fetchone()[0]
+    guessed = conn.execute("SELECT count(*) FROM tracks t WHERE t.spotify_id IS NOT NULL "
+                           "AND EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.source = 'parsed') "
+                           "AND NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.source IN ('spotify', 'manual'))").fetchone()[0]
+    return {"artists": artists.list_artists(conn, q, scene, sort), "scenes": artists.list_scenes(conn),
+            "no_artist": no_artist, "guessed_spotify": guessed}
+
+
+@app.get("/api/artists/{artist_id}")
+def get_artist_route(artist_id: int, conn=Depends(get_conn)):
+    return artists.get_artist(conn, artist_id)
+
+
+class ArtistPatch(BaseModel):
+    name: str | None = None
+    merge_into: int | None = None    # this artist is the same as that one: move everything there
+
+
+@app.patch("/api/artists/{artist_id}")
+def patch_artist(artist_id: int, body: ArtistPatch, conn=Depends(get_conn)):
+    with db.tx(conn):
+        if body.name is not None:
+            artists.rename(conn, artist_id, body.name)
+        if body.merge_into:
+            artists.merge(conn, body.merge_into, artist_id)
+            return {"artist": artists.get_artist(conn, body.merge_into)}
+    return {"artist": artists.get_artist(conn, artist_id)}
+
+
+@app.get("/api/artists/{artist_id}/spotify_search")
+def artist_spotify_search(artist_id: int, q: str = "", conn=Depends(get_conn)):
+    """Find on Spotify: candidates for an artist that has no Spotify ID. You pick one."""
+    a = artists.get_artist(conn, artist_id)
+    try:
+        with _spotify_client(conn) as client:
+            return {"results": spotify.search_artists(client, q.strip() or a["name"])}
+    except spotify.SpotifyError as e:
+        _on_spotify_error(e)
+        raise
+
+
+class SpotifyPick(BaseModel):
+    id: str
+    url: str | None = None
+    image_url: str | None = None
+
+
+@app.post("/api/artists/{artist_id}/spotify")
+def artist_spotify_pick(artist_id: int, body: SpotifyPick, conn=Depends(get_conn)):
+    with db.tx(conn):
+        artists.get_artist(conn, artist_id)
+        artists.attach_platform(conn, artist_id, "spotify", body.id, body.url, body.image_url)
+    return {"artist": artists.get_artist(conn, artist_id)}
+
+
+# Artist info and pictures are background extras: a few gentle requests per visit to the Artists tab.
+# On Spotify's "slow down" DJ Crate stops and waits as long as Spotify asked before trying again.
+SYNC_SONGS_PER_VISIT = 100      # 2 requests
+PICTURES_PER_VISIT = 50         # 1 request
+
+
+def _spotify_extras_paused(conn) -> float:
+    until = float(db.get_setting(conn, "spotify_extras_until", "0") or 0)
+    return until if until > time.time() else 0
+
+
+def _spotify_extra(conn, fn):
+    """Run a background Spotify call; on "slow down", remember when to come back and report it."""
+    if _spotify_extras_paused(conn):
+        return None
+    try:
+        with _spotify_client(conn) as client:
+            return fn(client)
+    except spotify.SpotifyError as e:
+        if e.code == "rate_limited":
+            with db.tx(conn):
+                db.set_setting(conn, "spotify_extras_until", str(time.time() + max(getattr(e, "retry_after", 60), 30)))
+            return None
+        _on_spotify_error(e)
+        raise
+
+
+@app.post("/api/artists/sync_spotify")
+def artists_sync_spotify(conn=Depends(get_conn)):
+    """Songs from Spotify whose artists were only worked out from names (imported before artists
+    existed): ask Spotify exactly who's on them, by the songs' own Spotify IDs. Gives every artist
+    its Spotify ID (and so a picture), and fixes names with commas. A batch per visit, no re-sync needed."""
+    tried = set(json.loads(db.get_setting(conn, "artists_sync_tried", "[]") or "[]"))
+    rows = [r for r in conn.execute(
+        "SELECT id, spotify_id FROM tracks t WHERE spotify_id IS NOT NULL AND spotify_id NOT LIKE 'local:%' "
+        "AND NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.source IN ('spotify', 'manual'))").fetchall()
+        if r["spotify_id"] not in tried][:SYNC_SONGS_PER_VISIT]
+    if not rows:
+        return {"updated": 0, "left": 0, "paused_until": _spotify_extras_paused(conn) or None}
+    found = _spotify_extra(conn, lambda c: spotify.track_artists(c, [r["spotify_id"] for r in rows]))
+    if found is None:
+        return {"updated": 0, "left": len(rows), "paused_until": _spotify_extras_paused(conn) or None}
+    n = 0
+    with db.tx(conn):
+        for r in rows:
+            if found.get(r["spotify_id"]):
+                artists.link_spotify(conn, r["id"], found[r["spotify_id"]])
+                n += 1
+            elif r["spotify_id"] in found or len(found):   # asked, and Spotify had nothing: don't ask again
+                tried.add(r["spotify_id"])
+        db.set_setting(conn, "artists_sync_tried", json.dumps(sorted(tried)[-5000:]))
+        artists.cleanup(conn)
+    return {"updated": n, "left": max(len(rows) - n, 0), "paused_until": None}
+
+
+@app.post("/api/artists/pictures")
+def artist_pictures(conn=Depends(get_conn)):
+    """Pictures for artists with a Spotify ID, a batch per visit (then cached; "" = Spotify has none)."""
+    rows = conn.execute("SELECT a.id, ai.external_id FROM artists a JOIN artist_ids ai ON ai.artist_id = a.id "
+                        f"WHERE ai.platform = 'spotify' AND a.image_url IS NULL LIMIT {PICTURES_PER_VISIT}").fetchall()
+    if not rows:
+        return {"updated": 0}
+    images = _spotify_extra(conn, lambda c: spotify.artist_images(c, [r["external_id"] for r in rows]))
+    if images is None:
+        return {"updated": 0, "paused_until": _spotify_extras_paused(conn) or None}
+    with db.tx(conn):
+        for r in rows:
+            if r["external_id"] in images:
+                conn.execute("UPDATE artists SET image_url = ? WHERE id = ?", (images[r["external_id"]] or "", r["id"]))
+    return {"updated": sum(1 for r in rows if images.get(r["external_id"]))}
+
+
+@app.get("/api/tracks/{track_id}/artist_suggestions")
+def artist_suggestions(track_id: int, conn=Depends(get_conn)):
+    return artists.suggestions(conn, track_id)
+
+
+class ArtistLinks(BaseModel):
+    items: list[dict]     # [{"artist_id": 3} | {"name": "New Artist"}], in order (first = main)
+
+
+@app.put("/api/tracks/{track_id}/artists")
+def set_track_artists(track_id: int, body: ArtistLinks, conn=Depends(get_conn)):
+    if not body.items:
+        raise AppError("no_artists", "Pick at least one artist.")
+    with db.tx(conn):
+        artists.set_links(conn, track_id, body.items)
+    return {"ok": True}
+
+
+@app.post("/api/artists/link_suggested")
+def link_suggested(conn=Depends(get_conn)):
+    """Accept all suggestions: songs in No Artist whose names each match exactly one artist."""
+    ids = [r[0] for r in conn.execute(f"SELECT t.id FROM tracks t WHERE {db.ACTIVE} AND {db.SMART_CRATES['no_artist'][1]}")]
+    linked = 0
+    for tid in ids:
+        sug = artists.suggestions(conn, tid)
+        if sug["parts"] and all(len(p["matches"]) == 1 for p in sug["parts"]):
+            with db.tx(conn):
+                artists.set_links(conn, tid, [{"artist_id": p["matches"][0]["id"]} for p in sug["parts"]], source="parsed")
+            linked += 1
+    return {"linked": linked, "left": len(ids) - linked}
+
+
+class SceneBody(BaseModel):
+    name: str | None = None
+    rekordbox: bool | None = None
+
+
+@app.post("/api/scenes")
+def create_scene_route(body: SceneBody, conn=Depends(get_conn)):
+    with db.tx(conn):
+        sid = artists.create_scene(conn, body.name or "")
+    return {"scenes": artists.list_scenes(conn), "id": sid}
+
+
+@app.patch("/api/scenes/{scene_id}")
+def patch_scene(scene_id: int, body: SceneBody, conn=Depends(get_conn)):
+    with db.tx(conn):
+        artists.update_scene(conn, scene_id, body.name, body.rekordbox)
+    return {"scenes": artists.list_scenes(conn)}
+
+
+@app.delete("/api/scenes/{scene_id}")
+def delete_scene(scene_id: int, conn=Depends(get_conn)):
+    with db.tx(conn):
+        conn.execute("DELETE FROM scenes WHERE id = ?", (scene_id,))
+    return {"scenes": artists.list_scenes(conn)}
+
+
+class SceneMember(BaseModel):
+    artist_id: int
+    member: bool = True
+
+
+@app.post("/api/scenes/{scene_id}/artists")
+def scene_member(scene_id: int, body: SceneMember, conn=Depends(get_conn)):
+    with db.tx(conn):
+        artists.update_scene(conn, scene_id)
+        artists.set_scene_artist(conn, scene_id, body.artist_id, body.member)
+    return {"artist": artists.get_artist(conn, body.artist_id)}
+
+
+class LibraryExportBody(BaseModel):
+    dest: str
+
+
+@app.post("/api/export_library")
+def export_library(body: LibraryExportBody, conn=Depends(get_conn)):
+    """The whole library as folders: Crates/, Artists/, Scenes/ (real copies)."""
+    dest = Path(body.dest).expanduser()
+    if not dest.is_dir():
+        raise AppError("not_found", "Pick a folder to export into.")
+    return _start_export(library.library_export_plan(state, conn), dest)
 
 
 @app.post("/api/cookies/test")

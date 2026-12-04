@@ -411,6 +411,44 @@ MIGRATIONS.append(  # v19: AIFF/WAV and edits from Logic etc.: each file's forma
     ALTER TABLE tracks ADD COLUMN file_signature TEXT"""
 )
 
+MIGRATIONS.append(  # v20: artists as their own records (features count), IDs per platform, and Scenes of artists
+    """CREATE TABLE artists (
+        id          INTEGER PRIMARY KEY,
+        name        TEXT NOT NULL,
+        norm_name   TEXT NOT NULL,
+        image_url   TEXT,
+        created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX artists_norm ON artists(norm_name);
+    CREATE TABLE artist_ids (
+        artist_id   INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+        platform    TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        url         TEXT,
+        PRIMARY KEY (platform, external_id)
+    );
+    CREATE TABLE track_artists (
+        track_id    INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        artist_id   INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+        position    INTEGER NOT NULL DEFAULT 0,
+        role        TEXT NOT NULL DEFAULT 'main' CHECK (role IN ('main', 'featured', 'remixer')),
+        source      TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('spotify', 'parsed', 'manual')),
+        PRIMARY KEY (track_id, artist_id, role)
+    );
+    CREATE INDEX track_artists_artist ON track_artists(artist_id);
+    CREATE TABLE scenes (
+        id          INTEGER PRIMARY KEY,
+        name        TEXT NOT NULL,
+        position    INTEGER NOT NULL DEFAULT 0,
+        rekordbox   INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE scene_artists (
+        scene_id    INTEGER NOT NULL REFERENCES scenes(id) ON DELETE CASCADE,
+        artist_id   INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+        PRIMARY KEY (scene_id, artist_id)
+    )"""
+)
+
 
 def _columns(conn, table: str) -> set[str]:
     return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
@@ -452,12 +490,14 @@ SMART_CRATES: dict[str, tuple[str, str]] = {
     "needs_link": ("Needs Link", "(coalesce(t.source_url, '') = '' AND t.download_status NOT IN ('done', 'missing'))"),
     "to_download": ("Ready to Download", f"((coalesce(t.source_url, '') <> '' AND t.download_status IN ('none', 'error')) OR {FAILED_SWAP_SQL})"),
     "downloaded": ("Downloaded", "t.download_status = 'done'"),
-    "edits": ("Edits", "t.is_edit = 1"),
+    "edits": ("Edits & Remixes", "t.is_edit = 1"),
     "check_version": ("Check Version", CHECK_VERSION_SQL),
     "clean_versions": ("Clean Versions", CLEAN_SQL),
     # Songs left loose, e.g. their crate was deleted before the Trash existed: review them, then trash or keep.
     "no_crate": ("Not in a Crate", "NOT EXISTS (SELECT 1 FROM crate_tracks ct WHERE ct.track_id = t.id AND ct.removed_from_source = 0)"),
     "missing": ("Missing Files", "t.download_status = 'missing'"),
+    # Songs not linked to any artist yet (see artists.py): link them from here.
+    "no_artist": ("No Artist", "NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id)"),
 }
 
 

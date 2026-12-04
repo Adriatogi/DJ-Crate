@@ -19,7 +19,7 @@ from pathlib import Path
 import httpx
 import uvicorn
 
-from . import APP_NAME, __version__, backup, config, libraries, library, rekordbox, updates
+from . import APP_NAME, __version__, artists, backup, config, libraries, library, rekordbox, updates
 from .api import app, auto_filler, clean_checker, downloads, edits_watcher, hooks, search_ahead
 from .config import get_port, setup_logging
 from .state import state
@@ -75,6 +75,8 @@ def on_library_opened():
         log.exception("Rekordbox check failed")
     # Libraries from before AIFF/WAV support: note each file's format (reads headers only).
     threading.Thread(target=lambda: library.fill_formats(state), name="formats", daemon=True).start()
+    # Libraries from before artists existed: link their songs to artists (see artists.py).
+    threading.Thread(target=lambda: artists.backfill(state), name="artists", daemon=True).start()
     downloads.wake()
 
 

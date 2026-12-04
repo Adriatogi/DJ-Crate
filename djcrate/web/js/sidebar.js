@@ -6,7 +6,7 @@ import { emit, findCrate, store } from "./store.js";
 import { confirmDialog, errorToast, h, menu, promptDialog, toast } from "./ui.js";
 
 const SMART_ICONS = {
-  all: "◉", needs_link: "🔗", to_download: "⬇", downloaded: "✓", edits: "✂", check_version: "⚠", missing: "!", clean_versions: "🔇", no_crate: "○",
+  all: "◉", needs_link: "🔗", to_download: "⬇", downloaded: "✓", edits: "✂", no_artist: "?", check_version: "⚠", missing: "!", clean_versions: "🔇", no_crate: "○",
   hidden: "◌", trash: "🗑",
 };
 
@@ -26,7 +26,7 @@ export function renderSidebar() {
   },
     h("span", { class: "icon" }, SMART_ICONS[s.key] || "•"),
     h("span", { class: "name" }, s.name),
-    h("span", { class: "count" }, ["check_version", "missing", "clean_versions", "no_crate", "edits", "hidden", "trash"].includes(s.key) && !s.count ? "" : s.count),
+    h("span", { class: "count" }, ["check_version", "missing", "clean_versions", "no_crate", "edits", "no_artist", "hidden", "trash"].includes(s.key) && !s.count ? "" : s.count),
   );
   // Hidden and Trash sit at the end of the same list, after a divider. Songs there don't count anywhere else.
   const bins = (data.bins || []).map(item);
