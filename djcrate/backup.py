@@ -101,7 +101,7 @@ def export_zip(state, dest: Path, include_music: bool) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         snap = Path(tmp) / "djcrate.db"
         _snapshot(state.db_path, snap)
-        manifest = {"app": "djcrate", "app_version": __version__, "schema": db.SCHEMA_VERSION,
+        manifest = {"app": "djcrate", "app_version": __version__, "schema": db.MAX_COMPAT, "migrations": db.SCHEMA_VERSION,
                     "created": dt.datetime.now().isoformat(timespec="seconds"), "music_files": len(files)}
         with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.writestr(MANIFEST, json.dumps(manifest, indent=2))
@@ -123,7 +123,7 @@ def import_zip(state, src: Path) -> dict:
         if MANIFEST not in names or "djcrate.db" not in names:
             raise AppError("bad_zip", "That zip isn't a DJ Crate export.")
         manifest = json.loads(zf.read(MANIFEST))
-        if manifest.get("schema", 0) > db.SCHEMA_VERSION:
+        if manifest.get("schema", 0) > db.MAX_COMPAT:   # only a breaking change makes an export unreadable
             raise AppError("too_new", "That export came from a newer DJ Crate. Update the app first.")
         with tempfile.TemporaryDirectory() as tmp:
             extracted = Path(zf.extract("djcrate.db", tmp))

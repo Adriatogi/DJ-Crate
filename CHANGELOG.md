@@ -11,7 +11,7 @@ Each `## X.Y.Z` section becomes the notes of that GitHub Release.
 - **Export as folder:** copy a crate's or folder's songs into a normal folder, for Logic Pro or a friend.
 - **Edits folder:** bounce edits and remixes from Logic (or anywhere) into your library's Edits folder; DJ Crate lists them for review and adds them as songs, with a **Made by** credit (the Remixer tag). Bouncing again with the same name updates the song.
 - **SoundCloud:** with cookies on, SoundCloud Go+ users download from its better-quality source.
-- Libraries opened with this version can't be opened by DJ Crate 1.0 anymore: update DJ Crate on every Mac that uses the library.
+- Library updates now only lock out older versions of DJ Crate for real breaking changes. The new parts here are additions, so DJ Crate 1.0 can still open a library used by 1.1 (it just doesn't show the new things).
 
 ## 1.0.0
 
