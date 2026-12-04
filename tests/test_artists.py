@@ -407,3 +407,30 @@ def test_min_songs_hides_artists_and_keeps_them_out_of_rekordbox(client, lib, ma
     xml = rekordbox.build_export(lib, conn)[0]
     assert b'Name="Remble"' in xml and b'Name="One Timer"' not in xml           # hidden: no artist playlist
     assert b'Name="Bay Area"' in xml                                             # but its scene still goes out
+
+
+def test_dont_export_hidden_artists_toggle(client, lib, make_mp3):
+    """On by default: hidden artists get no Rekordbox playlist and no Artists/ folder. Off: they do."""
+    conn = lib.conn()
+    a1 = spotify_song(conn, "s1", "One", ["Remble"])
+    a2 = spotify_song(conn, "s2", "Two", ["Remble"])
+    solo = spotify_song(conn, "s3", "Solo", ["One Timer"])
+    for tid, name in ((a1, "One - Remble.mp3"), (a2, "Two - Remble.mp3"), (solo, "Solo - One Timer.mp3")):
+        make_mp3(lib.library / name)
+        conn.execute("UPDATE tracks SET file_rel_path = ?, download_status = 'done' WHERE id = ?", (name, tid))
+    with db.tx(conn):
+        cid = conn.execute("INSERT INTO crates (name, kind) VALUES ('Mix', 'crate')").lastrowid
+        db.add_to_crate(conn, cid, [a1, a2, solo])
+    client.patch("/api/artists/settings", json={"min_songs": 2})
+
+    def folders():
+        return sorted({str(rel.parent) for _, rel in library.library_export_plan(lib, conn)})
+
+    assert client.get("/api/artists").json()["skip_hidden"] is True and client.get("/api/settings").json()["artists_skip_hidden"] is True
+    assert folders() == ["Artists/Remble", "Crates/Mix"]                      # One Timer hidden: no folder
+    assert b'Name="One Timer"' not in rekordbox.build_export(lib, conn)[0]
+
+    assert client.patch("/api/artists/settings", json={"skip_hidden": False}).json() == {"min_songs": 2, "skip_hidden": False}
+    assert folders() == ["Artists/One Timer", "Artists/Remble", "Crates/Mix"]   # off: hidden artists exported too
+    assert b'Name="One Timer"' in rekordbox.build_export(lib, conn)[0]
+    assert client.get("/api/artists").json()["min_songs"] == 2               # changing the toggle keeps Min. songs

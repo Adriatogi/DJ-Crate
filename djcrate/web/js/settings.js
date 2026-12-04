@@ -2,6 +2,7 @@
 
 import { del, get, native, patch, post, put } from "./api.js";
 import { openDocsAt } from "./docs.js";
+import { skipHiddenToggle } from "./artists.js";
 import { showOnboarding } from "./onboarding.js";
 import { emit, store } from "./store.js";
 import { confirmDialog, copyText, errorToast, fill, h, modal, toast, toolOutput, updateSteps } from "./ui.js";
@@ -136,6 +137,8 @@ export async function showSettings() {
         if (!dest) return;
         try { await post("/api/export_library", { dest }); toast("Exporting the library…", { timeout: 4000 }); emit("export-started"); } catch (e) { errorToast(e); }
       } }, "Export library as folders…")),
+    h("div", { class: "line" }, skipHiddenToggle(s.artists_skip_hidden),
+      h("span", { class: "muted small" }, `(artists with fewer than ${s.artists_min_songs} song${s.artists_min_songs === 1 ? "" : "s"}, set in the Artists tab: no Rekordbox playlist, no Artists/ folder)`)),
     h("label", { class: "row gap", style: { cursor: "pointer", marginTop: "6px" } }, askBox, "Ask which library to open when DJ Crate starts"),
     h("p", { class: "muted small" }, "Each library has its own music, crates, notes and Spotify login — handy when several people share this Mac."));
 

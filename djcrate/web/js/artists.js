@@ -146,13 +146,16 @@ function renderList() {
       h("span", { class: "muted small", style: { textTransform: "none", letterSpacing: 0, fontWeight: 400 } },
         `fewer than ${d.min_songs} song${d.min_songs === 1 ? "" : "s"}`)),
     state.showHidden ? h("div", { class: "artist-list" }, hidden.map(row),
-      h("p", { class: "muted small side-pad" }, "Hidden artists don't get a playlist in Rekordbox. Their songs still go out in crates, sets and scenes.")) : null) : null;
+      h("p", { class: "muted small side-pad" }, d.skip_hidden
+        ? "Hidden artists aren't exported (no Rekordbox playlist, no Artists/ folder). Their songs still go out in crates, sets and scenes."
+        : "Hidden artists are still exported (“Don't export hidden artists” is off).")) : null) : null;
 
   side.replaceChildren(
     h("div", { class: "side-actions" }, search, h("div", { class: "row gap" }, sort,
       h("button", { class: "btn small grow", title: "Copy the whole library into folders: Crates/, Artists/ and Scenes/", onclick: exportLibrary }, "Export as folders…")),
-      h("label", { class: "row gap small", title: "Artists with fewer songs are hidden here and get no Rekordbox playlist" },
-        "Min. songs", least, h("span", { class: "muted" }, "per artist"))),
+      h("label", { class: "row gap small", title: "Artists with fewer songs are hidden here" },
+        "Min. songs", least, h("span", { class: "muted" }, "per artist")),
+      skipHiddenToggle(d.skip_hidden, () => loadList())),
     h("div", { class: "side-pad" }, scenes,
       scene ? h("button", { class: `nav-item${state.selected === `scene:${scene.id}` ? " active" : ""}`, onclick: () => openScene(scene) },
         h("span", { class: "icon" }, "◎"), h("span", { class: "name" }, `All songs in ${scene.name}`)) : null,
@@ -164,6 +167,18 @@ function renderList() {
       : h("p", { class: "muted small side-pad" }, state.q ? "No artist matches." : scene ? "No artists in this scene yet. Open an artist and use + Scene."
         : hidden.length ? `Every artist has fewer than ${d.min_songs} songs. Lower “Min. songs” or open Hidden.` : "No artists yet.")),
     hiddenSection);
+}
+
+// "Don't export hidden artists": one setting for Rekordbox playlists and Export as folders (also in Settings).
+export function skipHiddenToggle(on, after) {
+  const box = h("input", { type: "checkbox", class: "sel", checked: !!on });
+  box.addEventListener("change", async () => {
+    try { await patch("/api/artists/settings", { skip_hidden: box.checked }); after && after(); }
+    catch (e) { errorToast(e); box.checked = !box.checked; }
+  });
+  return h("label", { class: "row gap small", style: { cursor: "pointer" },
+    title: "Artists below Min. songs get no Rekordbox playlist and no Artists/ folder when you export. Their songs still go out in crates, sets and scenes." },
+  box, "Don't export hidden artists");
 }
 
 // One line under the search box: how pictures from Spotify are coming along, and why if they aren't.

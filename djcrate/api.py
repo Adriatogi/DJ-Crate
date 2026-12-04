@@ -1568,6 +1568,8 @@ def get_settings(conn=Depends(get_conn)):
         "js_runtime_path": tools.which(tools.js_runtime()) if tools.js_runtime() else None,
         "backups": backup.list_backups(state),
         "update_check": updates.enabled(),
+        "artists_skip_hidden": artists.skip_hidden(conn),
+        "artists_min_songs": artists.min_songs(conn),
         "version": __version__,
         "install": "app" if config.BUNDLED else "git",
     }
@@ -1726,22 +1728,26 @@ def list_artists_route(q: str = "", scene: int | None = None, sort: str = "name"
     found = artists.list_artists(conn, q, scene, sort)
     for a in found:
         a["hidden"] = a["songs"] < least
-    return {"artists": found, "scenes": artists.list_scenes(conn), "min_songs": least,
+    return {"artists": found, "scenes": artists.list_scenes(conn), "min_songs": least, "skip_hidden": artists.skip_hidden(conn),
             "no_artist": no_artist, "guessed_spotify": guessed, "pictures": pictures}
 
 
 class ArtistSettings(BaseModel):
-    min_songs: int
+    min_songs: int | None = None
+    skip_hidden: bool | None = None      # "Don't export hidden artists" (Rekordbox playlists and Export as folders)
 
 
 @app.patch("/api/artists/settings")
 def artist_settings(body: ArtistSettings, conn=Depends(get_conn)):
-    """Minimum songs: artists with fewer are hidden in the Artists tab and get no Rekordbox playlist."""
-    if not 1 <= body.min_songs <= 1000:
+    """Min. songs (fewer: hidden in the Artists tab) and whether hidden artists are left out of exports."""
+    if body.min_songs is not None and not 1 <= body.min_songs <= 1000:
         raise AppError("bad_number", "Pick a number from 1 up.")
     with db.tx(conn):
-        db.set_setting(conn, "artists_min_songs", str(body.min_songs))
-    return {"min_songs": body.min_songs}
+        if body.min_songs is not None:
+            db.set_setting(conn, "artists_min_songs", str(body.min_songs))
+        if body.skip_hidden is not None:
+            db.set_setting(conn, "artists_skip_hidden", "1" if body.skip_hidden else "0")
+    return {"min_songs": artists.min_songs(conn), "skip_hidden": artists.skip_hidden(conn)}
 
 
 @app.get("/api/artists/{artist_id}")

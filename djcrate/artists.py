@@ -258,6 +258,16 @@ def min_songs(conn) -> int:
         return 1
 
 
+def skip_hidden(conn) -> bool:
+    """"Don't export hidden artists" (on by default): hidden artists get no Rekordbox playlist and no
+    Artists/ folder in Export as folders. Their songs still go out in crates, sets and scenes."""
+    return db.get_setting(conn, "artists_skip_hidden", "1") != "0"
+
+
+def exported(conn, artist_id: int) -> bool:
+    return not skip_hidden(conn) or song_count(conn, artist_id) >= min_songs(conn)
+
+
 def get_artist(conn, artist_id: int) -> dict:
     a = conn.execute("SELECT * FROM artists WHERE id = ?", (artist_id,)).fetchone()
     if not a:

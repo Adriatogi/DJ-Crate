@@ -267,9 +267,8 @@ def build_export(st, conn) -> tuple[bytes, dict]:
     from . import artists
     artist_node = ET.Element("NODE", Type="0", Name="Artists")
     n_artists = 0
-    least = artists.min_songs(conn)   # artists hidden in the Artists tab (fewer songs) get no playlist
     for a in conn.execute("SELECT id, name FROM artists ORDER BY name COLLATE NOCASE").fetchall():
-        if artists.song_count(conn, a["id"]) < least:
+        if not artists.exported(conn, a["id"]):   # hidden in the Artists tab, with "Don't export hidden" on
             continue
         songs = [t for t in artists.track_ids(conn, a["id"]) if t in ids]
         if songs:

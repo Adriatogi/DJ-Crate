@@ -378,7 +378,8 @@ def library_export_plan(state, conn) -> list[tuple[Path, Path]]:
             plan.append((src, folder / f"{safe_filename(t['title'], t['artists'])}{src.suffix.lower()}"))
 
     for a in conn.execute("SELECT id, name FROM artists ORDER BY name COLLATE NOCASE").fetchall():
-        songs(artists.track_ids(conn, a["id"]), Path("Artists") / unique("artists", a["name"]))
+        if artists.exported(conn, a["id"]):   # hidden artists are left out with "Don't export hidden" on
+            songs(artists.track_ids(conn, a["id"]), Path("Artists") / unique("artists", a["name"]))
     for sc in conn.execute("SELECT id, name FROM scenes ORDER BY position, name COLLATE NOCASE").fetchall():
         songs(artists.scene_track_ids(conn, sc["id"]), Path("Scenes") / unique("scenes", sc["name"]))
     return plan
