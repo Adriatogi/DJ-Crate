@@ -533,11 +533,14 @@ def tx(conn: sqlite3.Connection):
 #     refuse the library instead of damaging it.
 # The library records the named ones it has in `schema_migrations`, so two branches adding
 # migrations at the same time don't clash: each is applied once, by name, in list order.
+# Names start with the date they were written ("YYYY-MM-DD-what"), and tests/test_migrations.py
+# fails if two ever match, so a clash is caught when branches are merged.
 LEGACY_COUNT = 18
 NAMED: dict[int, tuple[str, bool]] = {      # position in MIGRATIONS -> (name, additive)
-    19: ("logic-formats", True),
-    20: ("artists", True),
+    19: ("2026-12-02-logic-formats", True),
+    20: ("2026-12-03-artists", True),
 }
+RENAMED = {"logic-formats": "2026-12-02-logic-formats", "artists": "2026-12-03-artists"}   # earlier names
 # The highest compatibility number this app understands: 18 + its breaking named migrations.
 MAX_COMPAT = LEGACY_COUNT + sum(1 for _, additive in NAMED.values() if not additive)
 
@@ -552,7 +555,7 @@ def compat_version(conn: sqlite3.Connection) -> int:
 def applied_named(conn: sqlite3.Connection) -> set[str]:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, additive INTEGER NOT NULL, "
                  "applied_at TEXT NOT NULL DEFAULT (datetime('now')))")
-    return {r[0] for r in conn.execute("SELECT name FROM schema_migrations")}
+    return {RENAMED.get(r[0], r[0]) for r in conn.execute("SELECT name FROM schema_migrations")}
 
 
 def current_version(conn: sqlite3.Connection) -> int:
@@ -581,6 +584,16 @@ def _adopt_named(conn) -> None:
         _set_compat(conn, LEGACY_COUNT + breaking)
 
 
+def _apply_renames(conn) -> None:
+    applied_named(conn)
+    old = [r[0] for r in conn.execute("SELECT name FROM schema_migrations") if r[0] in RENAMED]
+    if old:
+        with tx(conn):
+            for name in old:
+                conn.execute("UPDATE OR IGNORE schema_migrations SET name = ? WHERE name = ?", (RENAMED[name], name))
+                conn.execute("DELETE FROM schema_migrations WHERE name = ?", (name,))
+
+
 def migrate(conn: sqlite3.Connection, backup_fn=None) -> None:
     """Apply pending migrations, each in its own transaction.
 
@@ -592,6 +605,7 @@ def migrate(conn: sqlite3.Connection, backup_fn=None) -> None:
         with tx(conn):
             _set_compat(conn, version)
     _adopt_named(conn)
+    _apply_renames(conn)
     version = compat_version(conn)
     if version > MAX_COMPAT:
         raise RuntimeError(
