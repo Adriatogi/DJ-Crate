@@ -77,9 +77,10 @@ export async function showArtists() {
     extrasAt = Date.now();
     // Songs imported before artists existed: get their exact artists from Spotify, then pictures.
     const fail = (e) => toast(`Couldn't get artist info from Spotify: ${e.message}`, { type: "error", timeout: 8000 });
+    renderList();
     post("/api/artists/sync_spotify").then((r) => { if (r.updated) loadList(); })
-      .then(() => post("/api/artists/pictures")).then((r) => { if (r.updated) loadList(); })
-      .catch(fail).finally(() => { extrasBusy = false; });
+      .then(() => post("/api/artists/pictures"))
+      .catch(fail).finally(() => { extrasBusy = false; loadList(); });
   }
 }
 
@@ -126,9 +127,22 @@ function renderList() {
         h("span", { class: "icon" }, "◎"), h("span", { class: "name" }, `All songs in ${scene.name}`)) : null,
       d.no_artist ? h("button", { class: "nav-item", title: "Songs not linked to an artist yet", onclick: () => { emit("show-tab", "crates"); emit("select-view", "smart:no_artist"); } },
         h("span", { class: "icon" }, "?"), h("span", { class: "name" }, "No Artist"), h("span", { class: "count" }, d.no_artist)) : null),
+    picturesLine(d.pictures),
     h("div", { class: "side-title" }, h("span", {}, scene ? `Artists in ${scene.name}` : `Artists · ${d.artists.length}`)),
     h("div", { class: "artist-list" }, items.length ? items
       : h("p", { class: "muted small side-pad" }, state.q ? "No artist matches." : scene ? "No artists in this scene yet. Open an artist and use + Scene." : "No artists yet.")));
+}
+
+// One line under the search box: how pictures from Spotify are coming along, and why if they aren't.
+function picturesLine(p) {
+  if (!p) return null;
+  let text;
+  if (!p.connected) text = "Log in to Spotify (Settings) to get artist pictures.";
+  else if (p.paused_until) text = `Pictures paused: Spotify asked DJ Crate to slow down. It tries again after ${new Date(p.paused_until * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
+  else if (extrasBusy) text = `Getting artist info from Spotify… ${p.with_picture} with pictures so far.`;
+  else if (p.waiting || state.data?.guessed_spotify) text = `${p.with_picture} artists have pictures. More come in each time you open Artists (a few at a time, so Spotify doesn't rate-limit you).`;
+  else return null;
+  return h("p", { class: "muted small side-pad", style: { margin: 0 } }, text);
 }
 
 async function newScene() {

@@ -1709,8 +1709,18 @@ def list_artists_route(q: str = "", scene: int | None = None, sort: str = "name"
     guessed = conn.execute("SELECT count(*) FROM tracks t WHERE t.spotify_id IS NOT NULL "
                            "AND EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.source = 'parsed') "
                            "AND NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.source IN ('spotify', 'manual'))").fetchone()[0]
+    # Where artist info & pictures from Spotify stand, so the tab can say what's going on.
+    one = lambda sql: conn.execute(sql).fetchone()[0]
+    pictures = {
+        "with_picture": one("SELECT count(*) FROM artists WHERE coalesce(image_url, '') <> ''"),
+        "on_spotify": one("SELECT count(DISTINCT artist_id) FROM artist_ids WHERE platform = 'spotify'"),
+        "waiting": one("SELECT count(*) FROM artists a JOIN artist_ids ai ON ai.artist_id = a.id "
+                       "WHERE ai.platform = 'spotify' AND a.image_url IS NULL"),
+        "paused_until": _spotify_extras_paused(conn) or None,
+        "connected": spotify_connected(_client_id(conn), db.get_setting(conn, "library_id")),
+    }
     return {"artists": artists.list_artists(conn, q, scene, sort), "scenes": artists.list_scenes(conn),
-            "no_artist": no_artist, "guessed_spotify": guessed}
+            "no_artist": no_artist, "guessed_spotify": guessed, "pictures": pictures}
 
 
 @app.get("/api/artists/{artist_id}")
@@ -1800,6 +1810,8 @@ def artists_sync_spotify(conn=Depends(get_conn)):
     if not rows:
         return {"updated": 0, "left": 0, "paused_until": _spotify_extras_paused(conn) or None}
     found = _spotify_extra(conn, lambda c: spotify.track_artists(c, [r["spotify_id"] for r in rows]))
+    log.info("Artist info from Spotify: asked about %d songs, %s", len(rows),
+             "paused (Spotify asked to slow down)" if found is None else f"got {len(found)}")
     if found is None:
         return {"updated": 0, "left": len(rows), "paused_until": _spotify_extras_paused(conn) or None}
     n = 0
@@ -1823,6 +1835,8 @@ def artist_pictures(conn=Depends(get_conn)):
     if not rows:
         return {"updated": 0}
     images = _spotify_extra(conn, lambda c: spotify.artist_images(c, [r["external_id"] for r in rows]))
+    log.info("Artist pictures from Spotify: asked about %d artists, %s", len(rows),
+             "paused (Spotify asked to slow down)" if images is None else f"got {sum(1 for v in images.values() if v)} pictures")
     if images is None:
         return {"updated": 0, "paused_until": _spotify_extras_paused(conn) or None}
     with db.tx(conn):
