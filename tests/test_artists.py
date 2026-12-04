@@ -349,3 +349,12 @@ def test_gentle_batches_stay_within_the_budget(monkeypatch):
             return {"tracks": [{"id": i, "artists": []} for i in params["ids"].split(",")]}
     out = spotify.track_artists(C(), [f"t{i}" for i in range(400)], max_requests=2)
     assert len(calls) == 2 and len(out) == 100
+
+
+def test_artists_list_says_how_pictures_are_coming_along(client, lib):
+    conn = lib.conn()
+    spotify_song(conn, "s1", "A", ["Remble"], ["rem"])
+    p = client.get("/api/artists").json()["pictures"]
+    assert p == {"with_picture": 0, "on_spotify": 1, "waiting": 1, "paused_until": None, "connected": False}
+    db.set_setting(conn, "spotify_extras_until", str(__import__("time").time() + 600))
+    assert client.get("/api/artists").json()["pictures"]["paused_until"]
