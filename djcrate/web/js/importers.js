@@ -265,9 +265,9 @@ export function openManualAdd() {
 // ------------------------------------------------ folder import
 
 export async function importFolder() {
-  const path = await native.pickFolder("Folder of MP3s to import:");
+  const path = await native.pickFolder("Folder of music to import (MP3, AIFF, WAV):");
   if (!path) return;
-  const close = toast("Reading your MP3s…", { timeout: 0 });
+  const close = toast("Reading your music…", { timeout: 0 });
   try {
     const r = await post("/api/library/import_folder", { path, parent_id: currentFolderId() });
     close();

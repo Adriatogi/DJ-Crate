@@ -2,7 +2,7 @@
 
 <img src="site/assets/logo.png" alt="DJ Crate logo" width="96">
 
-**Basically an app to download your music and get it ready for DJing (Spotify to Rekordbox specifically, although soon-ish we'd support other workflows. Kinda already do). But yeah, you can download your music, explore it, catalog it, build sets, take notes on songs, download other songs not on Spotify, etc. Will work on this description lol! But if you DJ, want your songs locally and set up for Rekordbox, and it's easy to use (hopefully). This is it. No seriously, if you've used yt-dlp and had to do it yourself, you'd understand where this comes from.**
+**Basically an app to download your music and get it ready for DJing (Spotify to Rekordbox, and others and more, although soon-ish we'd support other workflows. Kinda already do). But yeah, you can download your music, explore it, catalog it, build sets, take notes on songs, download other songs not on Spotify, etc. Will work on this description lol! But if you DJ, want your songs locally and set up for Rekordbox, and it's easy to use (hopefully). This is it. No seriously, if you've used yt-dlp and had to do it yourself, you'd understand where this comes from.**
 
 Website: https://adriatogi.github.io/DJ-Crate/
 
@@ -34,7 +34,7 @@ If macOS asks for Keychain access (where your Spotify login is stored), click **
 
 **Several people on one Mac:** each library is separate (music, crates, sets and Spotify login). Switch by clicking the library name in the top bar. Someone sharing your Spotify developer app must be added under **User Management** in your Spotify dashboard.
 
-**Open the Docs tab in the app** for how everything works.
+**Open the Docs tab in the app** for how everything works, including the **Artists** tab (every artist on your songs, features included, grouped into **Scenes** if you like) and AIFF/WAV support.
 
 ## With Rekordbox
 
@@ -43,13 +43,19 @@ DJ Crate gets the music and tracks your prep; Rekordbox analyses, sets cues and 
 - **New downloads:** drag the library folder (or new files) into Rekordbox's Collection. After editing a song's title or artists in DJ Crate, right-click it in Rekordbox → **Reload Tag**.
 - **BPM, key and My Tags in:** in Rekordbox, File → **Export Collection in xml format**, then pick that file in **Settings → Rekordbox**. Export again over the same file after changes. My Tags are read-only and need Rekordbox's setting that adds My Tags to Comments.
 - **Crates, sets, artists and scenes out:** turn on **Settings → Rekordbox → Send…**. In Rekordbox, right-click a folder under **rekordbox xml** → **Import Playlist** to import it all at once. Only playlists are sent, never BPM, key, grids, cues or tags.
-- **Don't rename or move MP3s in Finder.** If a file goes missing, use **Relocate…** or **⋯ → Auto Relocate**.
+- **Don't rename or move music files in Finder.** If a file goes missing, use **Relocate…** or **⋯ → Auto Relocate**.
 
 The Docs tab has an FAQ with the step-by-step Rekordbox setup.
 
+## Edits & Logic Pro
+
+- **Songs out:** on a downloaded song's card, **Edit in Logic Pro** (or Ableton, FL Studio… whatever's installed) opens it there. **⋯ → Export as folder…** on a crate copies its songs into a normal folder.
+- **Edits back in:** bounce into your library's **Edits** folder. DJ Crate notices the file, asks for its title, artist and **Made by** (saved as the Remixer tag), and adds it to **Edits & Remixes**. Bounce again with the same name to update it.
+- **Lossless stays lossless:** AIFF and WAV are kept as they are; click a song's quality tag to convert (WAV → AIFF without loss, or → MP3 320).
+
 ## Backups and a new Mac
 
-Keep **two backups**: the **library folder** (MP3s + `.djcrate/`) and **Rekordbox's own backup** (File → Library → Backup Library: cues, grids, playlists, My Tags). DJ Crate also keeps daily database copies (last 14) in `.djcrate/backups/`.
+Keep **two backups**: the **library folder** (your music + `.djcrate/`) and **Rekordbox's own backup** (File → Library → Backup Library: cues, grids, playlists, My Tags). DJ Crate also keeps daily database copies (last 14) in `.djcrate/backups/`.
 
 On a new Mac: put the library folder at the **same path**, restore the Rekordbox backup, install DJ Crate and open the folder. Don't open one library from two Macs at once (e.g. a shared Dropbox folder).
 

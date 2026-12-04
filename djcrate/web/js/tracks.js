@@ -84,7 +84,7 @@ function renderEmpty() {
       h("div", { class: "row gap", style: { justifyContent: "center" } },
         h("button", { class: "btn primary", onclick: () => emit("import-spotify") }, "+ Import Spotify playlist"),
         h("button", { class: "btn", onclick: () => emit("add-manual") }, "+ Add a track manually"),
-        h("button", { class: "btn", onclick: () => emit("import-folder") }, "Import a folder of MP3s")),
+        h("button", { class: "btn", onclick: () => emit("import-folder") }, "Import a folder of music")),
     ];
   } else if (v.startsWith("crate:")) {
     const c = findCrate(Number(v.split(":")[1]));
