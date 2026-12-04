@@ -33,6 +33,30 @@ SEPARATORS = re.compile(r"\s*(?:,|&|\+|/)\s*|\s+(?:feat\.?|ft\.?|featuring|with|
 MULTI = re.compile(r",|&|\+|/|\s(?:x|feat\.?|ft\.?|featuring|with|and)\s", re.I)
 
 
+# Names that contain a comma themselves. Songs from before artists existed only have the joined text
+# ("A, B"), so these are kept whole instead of being split at the comma.
+COMMA_NAMES = ("Tyler, The Creator", "Earth, Wind & Fire", "Crosby, Stills & Nash", "Crosby, Stills, Nash & Young",
+               "Peter, Paul and Mary", "Emerson, Lake & Palmer", "Blood, Sweat & Tears")
+
+
+def split_joined(text: str) -> list[str]:
+    """Split DJ Crate's own ", "-joined Spotify names, keeping names that have a comma in them whole."""
+    keep = {n.lower(): n for n in COMMA_NAMES}
+    parts, rest = [], text
+    while rest:
+        for low, name in keep.items():
+            if rest.lower().startswith(low) and (len(rest) == len(name) or rest[len(name):].startswith(", ")):
+                parts.append(rest[:len(name)])
+                rest = rest[len(name) + 2:]
+                break
+        else:
+            # (No "X, The Y" rule: "Jay Worthy, The Alchemist" or "Drake, The Weeknd" are two artists.)
+            head, _, tail = rest.partition(", ")
+            parts.append(head)
+            rest = tail
+    return [p.strip() for p in parts if p.strip()]
+
+
 def norm(name: str) -> str:
     return db.normalize(name)
 
@@ -152,7 +176,7 @@ def auto_link(conn, track_id: int) -> bool:
         return False                                   # same name, different artists: you pick
     elif t["spotify_id"]:
         # From Spotify, before artists existed: DJ Crate joined Spotify's names with ", ".
-        for i, part in enumerate(p.strip() for p in text.split(", ") if p.strip()):
+        for i, part in enumerate(split_joined(text)):
             aid = _single_or_new(conn, part)
             if aid is None:
                 conn.execute("DELETE FROM track_artists WHERE track_id = ? AND source = 'parsed'", (track_id,))
@@ -171,11 +195,39 @@ def auto_link(conn, track_id: int) -> bool:
     return True
 
 
+def repair_comma_names(conn) -> int:
+    """Libraries linked before split_joined() knew about names with commas: songs whose artists were
+    guessed (source 'parsed') and that credit a known comma name ("Tyler, The Creator") are re-linked
+    whole, and the wrong halves ("Tyler", "The Creator") go if nothing else uses them. Songs whose
+    artists you set yourself, or that Spotify linked exactly, are never touched."""
+    likes = " OR ".join("t.artists LIKE ?" for _ in COMMA_NAMES)
+    rows = conn.execute(
+        f"SELECT t.id FROM tracks t WHERE ({likes}) AND EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.source = 'parsed') "
+        "AND NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.source IN ('spotify', 'manual') AND ta.role <> 'remixer')",
+        [f"%{n}%" for n in COMMA_NAMES]).fetchall()
+    fixed = 0
+    for r in rows:
+        before = [x[0] for x in conn.execute("SELECT artist_id FROM track_artists WHERE track_id = ? AND source = 'parsed' ORDER BY position", (r["id"],))]
+        conn.execute("DELETE FROM track_artists WHERE track_id = ? AND source = 'parsed'", (r["id"],))
+        auto_link(conn, r["id"])
+        after = [x[0] for x in conn.execute("SELECT artist_id FROM track_artists WHERE track_id = ? AND source = 'parsed' ORDER BY position", (r["id"],))]
+        fixed += before != after
+    if rows:
+        cleanup(conn)
+    return fixed
+
+
 def backfill(state) -> int:
     """Link every song that has no artists yet (libraries from before artists existed). Spotify songs
     first, so their artists are known when manual songs are matched by name."""
     conn = state.conn()
     try:
+        try:
+            with db.tx(conn):
+                if repair_comma_names(conn):
+                    log.info("Re-linked songs crediting artists with a comma in their name (e.g. Tyler, The Creator)")
+        except Exception:
+            log.exception("Repairing comma names failed")
         rows = conn.execute("SELECT id FROM tracks t WHERE NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id) "
                             "ORDER BY (t.spotify_id IS NULL), t.id").fetchall()
         n = 0
@@ -228,6 +280,12 @@ def song_count(conn, artist_id: int) -> int:
                         f"WHERE ta.artist_id = ? AND {db.ACTIVE}", (artist_id,)).fetchone()[0]
 
 
+# An artist's picture: the one you picked with Find on Spotify, else the cover of one of their songs
+# (one they lead first, then the newest). No request to anyone: DJ Crate already has the covers.
+COVER_SQL = """coalesce(nullif(a.image_url, ''), (SELECT t.cover_url FROM track_artists ta JOIN tracks t ON t.id = ta.track_id
+    WHERE ta.artist_id = a.id AND coalesce(t.cover_url, '') <> '' ORDER BY (ta.role = 'main') DESC, t.release_date DESC, t.id DESC LIMIT 1))"""
+
+
 def list_artists(conn, q: str = "", scene_id: int | None = None, sort: str = "name") -> list[dict]:
     where, params = [], []
     if q.strip():
@@ -237,14 +295,14 @@ def list_artists(conn, q: str = "", scene_id: int | None = None, sort: str = "na
         where.append("a.id IN (SELECT artist_id FROM scene_artists WHERE scene_id = ?)")
         params.append(scene_id)
     rows = conn.execute(
-        f"""SELECT a.*, (SELECT count(DISTINCT ta.track_id) FROM track_artists ta JOIN tracks t ON t.id = ta.track_id
+        f"""SELECT a.*, {COVER_SQL} AS picture, (SELECT count(DISTINCT ta.track_id) FROM track_artists ta JOIN tracks t ON t.id = ta.track_id
                          WHERE ta.artist_id = a.id AND {db.ACTIVE}) AS songs
             FROM artists a {"WHERE " + " AND ".join(where) if where else ""}""", params).fetchall()
     scenes = {}
     for r in conn.execute("SELECT sa.artist_id, s.id, s.name FROM scene_artists sa JOIN scenes s ON s.id = sa.scene_id ORDER BY s.position, s.name"):
         scenes.setdefault(r["artist_id"], []).append({"id": r["id"], "name": r["name"]})
     spotify = {r["artist_id"]: r["url"] for r in conn.execute("SELECT artist_id, url FROM artist_ids WHERE platform = 'spotify'")}
-    out = [{"id": r["id"], "name": r["name"], "image_url": r["image_url"], "songs": r["songs"], "scenes": scenes.get(r["id"], []),
+    out = [{"id": r["id"], "name": r["name"], "image_url": r["picture"], "songs": r["songs"], "scenes": scenes.get(r["id"], []),
             "spotify_url": spotify.get(r["id"]), "on_spotify": r["id"] in spotify} for r in rows if r["songs"] or scene_id]
     key = (lambda a: (-a["songs"], a["name"].lower())) if sort == "songs" else (lambda a: a["name"].lower())
     return sorted(out, key=key)
@@ -269,7 +327,7 @@ def exported(conn, artist_id: int) -> bool:
 
 
 def get_artist(conn, artist_id: int) -> dict:
-    a = conn.execute("SELECT * FROM artists WHERE id = ?", (artist_id,)).fetchone()
+    a = conn.execute(f"SELECT a.*, {COVER_SQL} AS picture FROM artists a WHERE a.id = ?", (artist_id,)).fetchone()
     if not a:
         raise AppError("not_found", "That artist doesn't exist anymore.", 404)
     crates = [dict(r) for r in conn.execute(
@@ -280,7 +338,7 @@ def get_artist(conn, artist_id: int) -> dict:
         "SELECT s.id, s.name FROM scene_artists sa JOIN scenes s ON s.id = sa.scene_id WHERE sa.artist_id = ? ORDER BY s.name",
         (artist_id,))]
     ids = platform_ids(conn, artist_id)
-    return {"id": a["id"], "name": a["name"], "image_url": a["image_url"], "crates": crates, "scenes": scenes,
+    return {"id": a["id"], "name": a["name"], "image_url": a["picture"], "crates": crates, "scenes": scenes,
             "spotify_url": (ids.get("spotify") or {}).get("url"), "on_spotify": "spotify" in ids,
             "songs": song_count(conn, artist_id)}
 

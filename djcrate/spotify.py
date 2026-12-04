@@ -395,40 +395,6 @@ def my_playlists(client: Client) -> list[dict]:
     return out
 
 
-GENTLE_GAP_S = 1.0     # between background requests (playlist pages for artist info)
-
-
-def _endpoint_refused(e: "SpotifyError") -> bool:
-    """Spotify refuses this request for the app (403/404/400), as opposed to offline/rate-limited."""
-    return any(c in (e.code or "") for c in ("403", "404", "400", "forbidden", "not_found", "bad_request"))
-
-
-def playlist_artists(client: Client, playlist_id: str, max_requests: int = 20) -> dict[str, list[dict]]:
-    """{spotify track id: its artists (with IDs)} for one playlist (or "liked"), read the same way an
-    import does: 100 songs per request. For background use: no retrying on "slow down" (raises with
-    retry_after), no import progress text, a second between pages."""
-    url = "/me/tracks" if playlist_id == "liked" else f"/playlists/{playlist_id}/items"
-    params, out, used = {"limit": PAGE}, {}, 0
-    while url and used < max_requests:
-        if used:
-            time.sleep(GENTLE_GAP_S)
-        data = client.get(url, params, patient=False)
-        used += 1
-        tracks, _ = _collect(data.get("items") or [])
-        for t in tracks:
-            if t.get("spotify_id"):
-                out[t["spotify_id"]] = t["artist_list"]
-        url, params = data.get("next"), None
-    return out
-
-
-def artist_picture(client: Client, artist_id: str) -> str | None:
-    """One artist's picture (middle size), or None if Spotify has none. For the background trickle."""
-    a = client.get(f"/artists/{artist_id}", patient=False)
-    imgs = a.get("images") or []
-    return imgs[len(imgs) // 2]["url"] if imgs else None
-
-
 def search_artists(client: Client, q: str) -> list[dict]:
     """Find on Spotify: artists matching a name (you pick the right one)."""
     items = (client.get("/search", {"q": q, "type": "artist", "limit": 8}).get("artists") or {}).get("items") or []

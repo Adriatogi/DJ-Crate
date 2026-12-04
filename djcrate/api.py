@@ -1712,24 +1712,12 @@ def list_artists_route(q: str = "", scene: int | None = None, sort: str = "name"
     guessed = conn.execute("SELECT count(*) FROM tracks t WHERE t.spotify_id IS NOT NULL "
                            "AND EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.source = 'parsed') "
                            "AND NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.source IN ('spotify', 'manual'))").fetchone()[0]
-    # Where artist info & pictures from Spotify stand, so the tab can say what's going on.
-    one = lambda sql: conn.execute(sql).fetchone()[0]
-    pictures = {
-        "with_picture": one("SELECT count(*) FROM artists WHERE coalesce(image_url, '') <> ''"),
-        "on_spotify": one("SELECT count(DISTINCT artist_id) FROM artist_ids WHERE platform = 'spotify'"),
-        "waiting": one("SELECT count(*) FROM artists a JOIN artist_ids ai ON ai.artist_id = a.id "
-                       "WHERE ai.platform = 'spotify' AND a.image_url IS NULL"),
-        "paused_until": _spotify_extras_paused(conn) or None,
-        "connected": spotify_connected(_client_id(conn), db.get_setting(conn, "library_id")),
-        "refused": db.get_setting(conn, "pictures_refused") == "1",
-        "every_s": PICTURE_EVERY_S,
-    }
     least = artists.min_songs(conn)
     found = artists.list_artists(conn, q, scene, sort)
     for a in found:
         a["hidden"] = a["songs"] < least
     return {"artists": found, "scenes": artists.list_scenes(conn), "min_songs": least, "skip_hidden": artists.skip_hidden(conn),
-            "no_artist": no_artist, "guessed_spotify": guessed, "pictures": pictures}
+            "no_artist": no_artist, "guessed_spotify": guessed}
 
 
 class ArtistSettings(BaseModel):
@@ -1797,127 +1785,9 @@ def artist_spotify_pick(artist_id: int, body: SpotifyPick, conn=Depends(get_conn
     return {"artist": artists.get_artist(conn, artist_id)}
 
 
-# Artist info and pictures are background extras. Spotify refuses "several tracks/artists at once"
-# for apps like DJ Crate's, so: exact artists come from reading your Spotify playlists (100 songs per
-# request, like an import), and pictures come one artist at a time in a slow background trickle.
-# On Spotify's "slow down", DJ Crate stops and waits as long as Spotify asked.
-SYNC_REQUESTS_PER_VISIT = 6     # playlist pages per visit to the Artists tab
-PICTURE_EVERY_S = 15            # one artist picture every this many seconds, while DJ Crate is open
-
-
-def _spotify_extras_paused(conn) -> float:
-    until = float(db.get_setting(conn, "spotify_extras_until", "0") or 0)
-    return until if until > time.time() else 0
-
-
-def _spotify_extra(conn, fn):
-    """Run a background Spotify call; on "slow down", remember when to come back and return None."""
-    if _spotify_extras_paused(conn):
-        return None
-    try:
-        with _spotify_client(conn) as client:
-            return fn(client)
-    except spotify.SpotifyError as e:
-        if e.code == "rate_limited":
-            with db.tx(conn):
-                db.set_setting(conn, "spotify_extras_until", str(time.time() + max(getattr(e, "retry_after", 60), 30)))
-            return None
-        _on_spotify_error(e)
-        raise
-
-
-def _songs_needing_exact_artists(conn) -> int:
-    return conn.execute("SELECT count(*) FROM tracks t WHERE spotify_id IS NOT NULL AND spotify_id NOT LIKE 'local:%' "
-                        "AND NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.source IN ('spotify', 'manual'))"
-                        ).fetchone()[0]
-
-
-@app.post("/api/artists/sync_spotify")
-def artists_sync_spotify(conn=Depends(get_conn)):
-    """Songs from Spotify whose artists were only worked out from names (imported before artists
-    existed): read your Spotify crates' playlists to learn exactly who's on each song. Only artists
-    change: no song is added to or removed from any crate. A few playlist pages per visit."""
-    if not _songs_needing_exact_artists(conn):
-        return {"updated": 0, "left": 0, "paused_until": None}
-    done = set(json.loads(db.get_setting(conn, "artists_sync_crates", "[]") or "[]"))
-    crates = [c for c in conn.execute("SELECT id, spotify_playlist_id FROM crates WHERE kind = 'spotify' AND spotify_playlist_id IS NOT NULL "
-                                      "ORDER BY id").fetchall() if c["id"] not in done]
-    updated, budget = 0, SYNC_REQUESTS_PER_VISIT
-    for c in crates:
-        if budget <= 0:
-            break
-        found = _spotify_extra(conn, lambda cl: spotify.playlist_artists(cl, c["spotify_playlist_id"], max_requests=budget))
-        if found is None:
-            break                                     # paused: Spotify asked to slow down
-        budget -= max(1, -(-len(found) // spotify.PAGE))
-        with db.tx(conn):
-            for r in conn.execute("SELECT id, spotify_id FROM tracks t WHERE spotify_id IS NOT NULL AND NOT EXISTS "
-                                  "(SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.source IN ('spotify', 'manual'))").fetchall():
-                if found.get(r["spotify_id"]):
-                    artists.link_spotify(conn, r["id"], found[r["spotify_id"]])
-                    updated += 1
-            done.add(c["id"])
-            db.set_setting(conn, "artists_sync_crates", json.dumps(sorted(done)))
-            artists.cleanup(conn)
-    paused = _spotify_extras_paused(conn) or None
-    log.info("Artist info from Spotify playlists: %d songs linked exactly%s", updated, ", paused (slow down)" if paused else "")
-    return {"updated": updated, "left": _songs_needing_exact_artists(conn), "paused_until": paused}
-
-
-class PictureTrickle:
-    """While DJ Crate is open: one artist picture from Spotify every PICTURE_EVERY_S seconds,
-    for artists with a Spotify ID and no picture yet. Pauses on "slow down"; stops if Spotify
-    refuses artist lookups for this app altogether."""
-
-    def __init__(self):
-        self.thread = None
-
-    def start(self):
-        self.thread = threading.Thread(target=self._loop, name="pictures", daemon=True)
-        self.thread.start()
-
-    def _loop(self):
-        time.sleep(20)
-        while True:
-            try:
-                self.step()
-            except Exception:
-                log.exception("Artist picture trickle failed")
-            time.sleep(PICTURE_EVERY_S)
-
-    def step(self) -> bool:
-        if state.status != "ok" or state.read_only:
-            return False
-        conn = state.conn()
-        try:
-            if _spotify_extras_paused(conn) or db.get_setting(conn, "pictures_refused") == "1":
-                return False
-            if not spotify_connected(_client_id(conn), db.get_setting(conn, "library_id")):
-                return False
-            row = conn.execute("SELECT a.id, ai.external_id FROM artists a JOIN artist_ids ai ON ai.artist_id = a.id "
-                               "WHERE ai.platform = 'spotify' AND a.image_url IS NULL ORDER BY a.id LIMIT 1").fetchone()
-            if not row:
-                return False
-            try:
-                url = _spotify_extra(conn, lambda cl: ("ok", spotify.artist_picture(cl, row["external_id"])))
-            except spotify.SpotifyError as e:
-                if spotify._endpoint_refused(e):
-                    if "404" in (e.code or ""):          # that artist is gone on Spotify: no picture
-                        conn.execute("UPDATE artists SET image_url = '' WHERE id = ?", (row["id"],))
-                    else:
-                        log.warning("Spotify refuses artist lookups for this app (%s): no pictures", e.code)
-                        db.set_setting(conn, "pictures_refused", "1")
-                    return False
-                raise
-            if url is None:
-                return False                              # paused
-            conn.execute("UPDATE artists SET image_url = ? WHERE id = ?", (url[1] or "", row["id"]))
-            return True
-        finally:
-            conn.close()
-
-
-picture_trickle = PictureTrickle()
+# DJ Crate only talks to Spotify when you do something (log in, import, re-sync, Find on Spotify).
+# Nothing runs in the background: a busy app risks Spotify limiting (or flagging) your developer app,
+# which is what imports your playlists. Artist pictures come from your songs' covers instead.
 
 
 @app.get("/api/tracks/{track_id}/artist_suggestions")

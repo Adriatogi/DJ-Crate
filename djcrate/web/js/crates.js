@@ -110,7 +110,7 @@ export function selectView(view) {
   if (view !== store.view) {
     store.view = view;
     // Artist and scene pages belong to the Artists tab: Crates reopens where you left it.
-    if (!view.startsWith("artist:") && !view.startsWith("scene:")) localStorage.setItem("djc.view", view);
+    if (!view.startsWith("artist:") && !view.startsWith("scene:") && !store.keepCratesView) localStorage.setItem("djc.view", view);
     resetTable();
     closeDetail();
     store.tracks = [];

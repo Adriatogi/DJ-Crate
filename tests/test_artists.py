@@ -86,16 +86,16 @@ def test_made_by_is_an_artist(lib):
 def test_backfill_old_libraries_and_resync_fixes_guesses(lib):
     conn = lib.conn()
     with db.tx(conn):   # songs from before artists existed: only the joined text
-        old = db.upsert_track(conn, {"spotify_id": "s1", "title": "EARFQUAKE", "artists": "Tyler, The Creator"})[0]
-        man = db.upsert_track(conn, {"title": "Mine", "artists": "Tyler", "is_manual": 1})[0]
+        old = db.upsert_track(conn, {"spotify_id": "s1", "title": "Song", "artists": "Nate, The Great"})[0]
+        man = db.upsert_track(conn, {"title": "Mine", "artists": "Nate", "is_manual": 1})[0]
     artists.backfill(lib)
-    assert names_on(conn, old) == [("Tyler", "main"), ("The Creator", "featured")]   # a guess (", " split)
-    assert names_on(conn, man) == [("Tyler", "main")]
+    assert names_on(conn, old) == [("Nate", "main"), ("The Great", "featured")]   # a guess (", " split)
+    assert names_on(conn, man) == [("Nate", "main")]
     with db.tx(conn):   # Re-sync: Spotify says who it really is
-        artists.link_spotify(conn, old, [{"name": "Tyler, The Creator", "id": "tyler"}])
+        artists.link_spotify(conn, old, [{"name": "Nate, The Great", "id": "nate"}])
         artists.cleanup(conn)
-    assert names_on(conn, old) == [("Tyler, The Creator", "main")]
-    assert not conn.execute("SELECT 1 FROM artists WHERE name = 'The Creator'").fetchone()   # orphaned guess removed
+    assert names_on(conn, old) == [("Nate, The Great", "main")]
+    assert not conn.execute("SELECT 1 FROM artists WHERE name = 'The Great'").fetchone()   # orphaned guess removed
 
 
 def test_no_artist_view_and_linking(client, lib):
@@ -281,98 +281,6 @@ def fake_spotify(monkeypatch):
     monkeypatch.setattr(api, "spotify_connected", lambda *a: True)
 
 
-def test_old_spotify_songs_get_exact_artists_from_their_playlists(client, lib, monkeypatch):
-    from djcrate import spotify
-    conn = lib.conn()
-    with db.tx(conn):   # imported before artists existed: only the joined text
-        old = db.upsert_track(conn, {"spotify_id": "trk1", "title": "EARFQUAKE", "artists": "Tyler, The Creator"})[0]
-        cid = conn.execute("INSERT INTO crates (name, kind, spotify_playlist_id) VALUES ('Mix', 'spotify', 'pl1')").lastrowid
-        db.add_to_crate(conn, cid, [old], from_source=True)
-    artists.backfill(lib)
-    assert [n for n, _ in names_on(conn, old)] == ["Tyler", "The Creator"]      # guessed from the name
-    fake_spotify(monkeypatch)
-    asked = []
-    monkeypatch.setattr(spotify, "playlist_artists", lambda c, pid, max_requests=20: asked.append(pid) or
-                        {"trk1": [{"name": "Tyler, The Creator", "id": "tyl", "url": "u"}]})
-    r = client.post("/api/artists/sync_spotify").json()
-    assert asked == ["pl1"] and r["updated"] == 1 and r["left"] == 0
-    assert names_on(conn, old) == [("Tyler, The Creator", "main")]
-    assert [a["name"] for a in client.get("/api/artists").json()["artists"]] == ["Tyler, The Creator"]
-    assert conn.execute("SELECT count(*) FROM crate_tracks").fetchone()[0] == 1   # crate contents untouched
-    client.post("/api/artists/sync_spotify")
-    assert asked == ["pl1"]                                                        # nothing left: no more requests
-
-
-def test_spotify_slow_down_pauses_artist_extras(client, lib, monkeypatch):
-    from djcrate import spotify
-    conn = lib.conn()
-    with db.tx(conn):
-        t = db.upsert_track(conn, {"spotify_id": "trk1", "title": "S", "artists": "A"})[0]
-        cid = conn.execute("INSERT INTO crates (name, kind, spotify_playlist_id) VALUES ('Mix', 'spotify', 'pl1')").lastrowid
-        db.add_to_crate(conn, cid, [t], from_source=True)
-    fake_spotify(monkeypatch)
-    calls = []
-
-    def slow_down(c, pid, max_requests=20):
-        calls.append(pid)
-        e = spotify.SpotifyError("rate_limited", "slow down", 429)
-        e.retry_after = 120
-        raise e
-    monkeypatch.setattr(spotify, "playlist_artists", slow_down)
-    assert client.post("/api/artists/sync_spotify").json()["paused_until"]
-    client.post("/api/artists/sync_spotify")
-    assert len(calls) == 1           # paused: no second request until Spotify's wait is over
-    from djcrate import api
-    assert api.picture_trickle.step() is False      # the picture trickle waits too
-
-
-def test_playlist_artists_reads_pages_gently_within_a_budget(monkeypatch):
-    from djcrate import spotify
-    monkeypatch.setattr(spotify, "GENTLE_GAP_S", 0)
-    calls = []
-
-    class C:
-        def get(self, path, params=None, patient=True):
-            assert patient is False
-            calls.append(path)
-            n = len(calls)
-            return {"items": [{"track": {"id": f"t{n}-{i}", "type": "track", "name": "x", "artists": [{"name": "A", "id": "a"}]}} for i in range(100)],
-                    "next": f"https://api.spotify.com/v1/playlists/p/items?offset={n * 100}"}
-    out = spotify.playlist_artists(C(), "p", max_requests=3)
-    assert len(calls) == 3 and len(out) == 300 and out["t1-0"] == [{"name": "A", "id": "a", "url": None}]
-
-
-def test_picture_trickle_one_at_a_time(client, lib, monkeypatch):
-    from djcrate import api, spotify
-    conn = lib.conn()
-    spotify_song(conn, "s1", "A", ["Remble"], ["rem"])
-    spotify_song(conn, "s2", "B", ["Nobody Pic"], ["nop"])
-    fake_spotify(monkeypatch)
-    asked = []
-    monkeypatch.setattr(spotify, "artist_picture", lambda c, aid: asked.append(aid) or ("https://img/rem.jpg" if aid == "rem" else None))
-    assert api.picture_trickle.step() and api.picture_trickle.step()
-    assert api.picture_trickle.step() is False and asked == ["rem", "nop"]          # each artist asked once
-    pics = {a["name"]: a["image_url"] for a in client.get("/api/artists").json()["artists"]}
-    assert pics == {"Remble": "https://img/rem.jpg", "Nobody Pic": ""}
-    p = client.get("/api/artists").json()["pictures"]
-    assert p["with_picture"] == 1 and p["waiting"] == 0
-
-
-def test_picture_trickle_stops_if_spotify_refuses_artists(client, lib, monkeypatch):
-    from djcrate import api, spotify
-    conn = lib.conn()
-    spotify_song(conn, "s1", "A", ["Remble"], ["rem"])
-    fake_spotify(monkeypatch)
-
-    def refuse(c, aid):
-        raise spotify.SpotifyError("http_403", "Forbidden", 403)
-    monkeypatch.setattr(spotify, "artist_picture", refuse)
-    assert api.picture_trickle.step() is False
-    assert client.get("/api/artists").json()["pictures"]["refused"] is True
-    monkeypatch.setattr(spotify, "artist_picture", lambda c, aid: pytest.fail("asked again after a refusal"))
-    assert api.picture_trickle.step() is False
-
-
 def test_find_on_spotify_brings_the_picture(client, lib, monkeypatch):
     from djcrate import spotify
     conn = lib.conn()
@@ -434,3 +342,63 @@ def test_dont_export_hidden_artists_toggle(client, lib, make_mp3):
     assert folders() == ["Artists/One Timer", "Artists/Remble", "Crates/Mix"]   # off: hidden artists exported too
     assert b'Name="One Timer"' in rekordbox.build_export(lib, conn)[0]
     assert client.get("/api/artists").json()["min_songs"] == 2               # changing the toggle keeps Min. songs
+
+
+def test_pictures_come_from_song_covers_without_any_request(client, lib, monkeypatch):
+    from djcrate import api
+    monkeypatch.setattr(api, "_spotify_client", lambda conn: pytest.fail("no Spotify request for pictures"))
+    conn = lib.conn()
+    t1 = spotify_song(conn, "s1", "Old Feature", ["Somebody", "Remble"])
+    t2 = spotify_song(conn, "s2", "Remble Single", ["Remble"])
+    conn.execute("UPDATE tracks SET cover_url = 'https://i.scdn.co/feature.jpg', release_date = '2025-01-01' WHERE id = ?", (t1,))
+    conn.execute("UPDATE tracks SET cover_url = 'https://i.scdn.co/single.jpg', release_date = '2020-01-01' WHERE id = ?", (t2,))
+    pics = {a["name"]: a["image_url"] for a in client.get("/api/artists").json()["artists"]}
+    assert pics["Remble"] == "https://i.scdn.co/single.jpg"        # a song they lead beats a newer feature
+    assert pics["Somebody"] == "https://i.scdn.co/feature.jpg"
+    rid = next(a["id"] for a in client.get("/api/artists").json()["artists"] if a["name"] == "Remble")
+    assert client.get(f"/api/artists/{rid}").json()["image_url"] == "https://i.scdn.co/single.jpg"
+
+
+def test_nothing_talks_to_spotify_in_the_background(client):
+    for route in ("/api/artists/sync_spotify", "/api/artists/pictures"):
+        assert client.post(route).status_code in (404, 405)
+    from djcrate import api
+    assert not hasattr(api, "picture_trickle")
+
+
+
+@pytest.mark.parametrize("text,parts", [
+    ("Tyler, The Creator", ["Tyler, The Creator"]),
+    ("Kali Uchis, Tyler, The Creator", ["Kali Uchis", "Tyler, The Creator"]),
+    ("Jay Worthy, The Alchemist, Westside Gunn", ["Jay Worthy", "The Alchemist", "Westside Gunn"]),
+    ("Drake, The Weeknd", ["Drake", "The Weeknd"]),
+    ("Earth, Wind & Fire, Drake", ["Earth, Wind & Fire", "Drake"])])
+def test_old_spotify_text_keeps_comma_names_whole(text, parts):
+    assert artists.split_joined(text) == parts
+
+
+def test_backfill_keeps_tyler_the_creator_whole(lib):
+    conn = lib.conn()
+    with db.tx(conn):
+        tid = db.upsert_track(conn, {"spotify_id": "x1", "title": "See You Again", "artists": "Tyler, The Creator, Kali Uchis"})[0]
+    artists.backfill(lib)
+    assert names_on(conn, tid) == [("Tyler, The Creator", "main"), ("Kali Uchis", "featured")]
+
+
+def test_existing_comma_split_is_repaired_on_open(lib):
+    """A library linked before the fix: "Tyler" + "The Creator" become "Tyler, The Creator" again."""
+    conn = lib.conn()
+    with db.tx(conn):
+        tid = db.upsert_track(conn, {"spotify_id": "x1", "title": "EARFQUAKE", "artists": "Tyler, The Creator"})[0]
+        mine = db.upsert_track(conn, {"spotify_id": "x2", "title": "Set by me", "artists": "Tyler, The Creator, Playboi Carti"})[0]
+        t, c = artists.create(conn, "Tyler"), artists.create(conn, "The Creator")
+        artists.link(conn, tid, t, "main", 0, "parsed")
+        artists.link(conn, tid, c, "featured", 1, "parsed")
+        artists.link(conn, mine, t, "main", 0, "manual")          # you set this one yourself: left alone
+    artists.backfill(lib)
+    assert names_on(conn, tid) == [("Tyler, The Creator", "main")]
+    assert names_on(conn, mine) == [("Tyler", "main")]
+    assert not conn.execute("SELECT 1 FROM artists WHERE name = 'The Creator'").fetchone()   # leftover half removed
+    assert conn.execute("SELECT 1 FROM artists WHERE name = 'Tyler'").fetchone()             # still used by your song
+    artists.backfill(lib)                                                                     # running again changes nothing
+    assert names_on(conn, tid) == [("Tyler, The Creator", "main")]

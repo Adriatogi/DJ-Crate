@@ -20,7 +20,7 @@ import httpx
 import uvicorn
 
 from . import APP_NAME, __version__, artists, backup, config, libraries, library, rekordbox, updates
-from .api import app, auto_filler, clean_checker, downloads, edits_watcher, hooks, picture_trickle, search_ahead
+from .api import app, auto_filler, clean_checker, downloads, edits_watcher, hooks, search_ahead
 from .config import get_port, setup_logging
 from .state import state
 
@@ -205,7 +205,6 @@ def main():
     clean_checker.start()
     auto_filler.start()
     edits_watcher.start()
-    picture_trickle.start()
     updates.start()
     threading.Thread(target=backup_loop, name="backups", daemon=True).start()
     threading.Thread(target=rekordbox.watch_loop, name="rekordbox", daemon=True).start()

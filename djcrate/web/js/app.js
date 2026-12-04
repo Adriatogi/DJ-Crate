@@ -37,7 +37,7 @@ let pendingTrackRefresh = false;
 // ------------------------------------------------ tabs
 
 // The song list is on screen in Crates, and in Artists while an artist or scene is open.
-const songPaneShown = () => tab === "crates" || (tab === "artists" && /^(artist|scene):/.test(store.view));
+const songPaneShown = () => tab === "crates" || (tab === "artists" && /^(artist|scene):|^smart:no_artist$/.test(store.view));
 
 function showTab(name) {
   tab = name;
@@ -46,7 +46,8 @@ function showTab(name) {
   if (name === "sets") showSets();
   if (name === "artists") showArtists();
   if (name !== "artists") returnSongPane();
-  if (name === "crates" && /^(artist|scene):/.test(store.view)) selectView(localStorage.getItem("djc.view") || "smart:all");
+  // Back in Crates after the Artists tab showed an artist, scene or No Artist: reopen the crate you left.
+  if (name === "crates" && store.view !== (localStorage.getItem("djc.view") || "smart:all")) selectView(localStorage.getItem("djc.view") || "smart:all");
   if (name === "cutting") showCutting();
   if (name === "docs") showDocs();
   if (name === "settings") showSettings();

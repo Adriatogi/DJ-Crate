@@ -8,8 +8,6 @@ import { confirmDialog, debounce, errorToast, fill, h, menu, modal, promptDialog
 
 const state = { q: "", sort: "name", data: null, selected: null, showHidden: false };
 const ARTIST_DRAG = "application/x-djcrate-artist";
-let extrasBusy = false;
-let extrasAt = 0;
 store.viewNames = store.viewNames || {};
 
 const initials = (name) => (name || "?").split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
@@ -94,21 +92,13 @@ function showSelected() {
   slot.querySelector(":scope > .empty")?.remove();
   mountSongPane(slot);
   readyPaneDrop();
+  // Views opened here belong to the Artists tab: Crates keeps the one you left it on.
+  store.keepCratesView = true;
   emit("select-view", state.selected);
+  store.keepCratesView = false;
 }
 
 // ---------------------------------------------------------------- the tab
-
-// While the tab is open and pictures are still coming in, refresh the list now and then.
-let picturesTimer = null;
-function watchPictures() {
-  clearInterval(picturesTimer);
-  picturesTimer = setInterval(() => {
-    const open = document.getElementById("view-artists")?.classList.contains("active");
-    if (!open || !state.data?.pictures?.waiting) { clearInterval(picturesTimer); picturesTimer = null; return; }
-    loadList();
-  }, 30000);
-}
 
 export async function showArtists() {
   const root = document.getElementById("view-artists");
@@ -117,16 +107,6 @@ export async function showArtists() {
   }
   await loadList();
   showSelected();
-  watchPictures();
-  // A small, gentle round each visit (at most every 2 minutes): exact artists and pictures fill in over time.
-  if (store.status?.spotify?.connected && !extrasBusy && Date.now() - extrasAt > 120000) {
-    extrasBusy = true;
-    extrasAt = Date.now();
-    // Songs imported before artists existed: get their exact artists from Spotify, then pictures.
-    const fail = (e) => toast(`Couldn't get artist info from Spotify: ${e.message}`, { type: "error", timeout: 8000 });
-    renderList();
-    post("/api/artists/sync_spotify").catch(fail).finally(() => { extrasBusy = false; loadList(); });
-  }
 }
 
 async function loadList() {
@@ -224,9 +204,9 @@ function renderList() {
       h("label", { class: "row gap small", title: "Artists with fewer songs are hidden here" },
         "Min. songs", least, h("span", { class: "muted" }, "per artist")),
       skipHiddenToggle(d.skip_hidden, () => loadList())),
-    d.no_artist ? h("div", { class: "artist-list" }, h("button", { class: "nav-item", title: "Songs not linked to an artist yet", onclick: () => { emit("show-tab", "crates"); emit("select-view", "smart:no_artist"); } },
+    d.no_artist ? h("div", { class: "artist-list" }, h("button", { class: `nav-item${state.selected === "smart:no_artist" ? " active" : ""}`,
+      title: "Songs not linked to an artist yet: link them here", onclick: () => { state.selected = "smart:no_artist"; showSelected(); renderList(); } },
       h("span", { class: "icon" }, "?"), h("span", { class: "name" }, "No Artist"), h("span", { class: "count" }, d.no_artist))) : null,
-    picturesLine(d.pictures),
     ...scenesSection,
     h("div", { class: "side-title" }, h("span", {}, `Artists · ${shown.length}`)),
     h("div", { class: "artist-list" }, items.length ? items
@@ -245,20 +225,6 @@ export function skipHiddenToggle(on, after) {
   return h("label", { class: "row gap small", style: { cursor: "pointer" },
     title: "Artists below Min. songs get no Rekordbox playlist and no Artists/ folder when you export. Their songs still go out in crates, sets and scenes." },
   box, "Don't export hidden artists");
-}
-
-// One line under the search box: how pictures from Spotify are coming along, and why if they aren't.
-function picturesLine(p) {
-  if (!p) return null;
-  let text;
-  if (!p.connected) text = "Log in to Spotify (Settings) to get artist pictures.";
-  else if (p.paused_until) text = `Pictures paused: Spotify asked DJ Crate to slow down. It tries again after ${new Date(p.paused_until * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
-  else if (p.refused) text = "Spotify doesn't give this app artist pictures, so they stay as initials.";
-  else if (extrasBusy) text = "Getting exact artists from your Spotify playlists…";
-  else if (p.waiting) text = `${p.with_picture} of ${p.with_picture + p.waiting} pictures so far. One comes in every ${p.every_s} seconds while DJ Crate is open, so Spotify doesn't rate-limit you.`;
-  else if (state.data?.guessed_spotify) text = "Some artists are still guessed from names. They're matched exactly each time you open Artists, a few playlists at a time.";
-  else return null;
-  return h("p", { class: "muted small side-pad", style: { margin: 0 } }, text);
 }
 
 async function newScene() {
@@ -445,6 +411,7 @@ export async function linkArtistsDialog(t) {
       await put(`/api/tracks/${t.id}/artists`, { items });
       emit("refresh-tracks");
       emit("refresh-sidebar");
+      if (state.data) loadList();   // the No Artist count and any new artists, in the Artists tab
     } }],
   });
 }
@@ -455,6 +422,7 @@ export async function linkAllSuggested() {
     toast(r.linked ? `Linked ${r.linked} song${r.linked === 1 ? "" : "s"}.${r.left ? ` ${r.left} still need you.` : ""}` : "Nothing could be linked automatically: these need you.", { timeout: 6000 });
     emit("refresh-tracks");
     emit("refresh-sidebar");
+    if (state.data) loadList();
   } catch (e) { errorToast(e); }
 }
 
