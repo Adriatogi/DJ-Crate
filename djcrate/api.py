@@ -1722,8 +1722,26 @@ def list_artists_route(q: str = "", scene: int | None = None, sort: str = "name"
         "refused": db.get_setting(conn, "pictures_refused") == "1",
         "every_s": PICTURE_EVERY_S,
     }
-    return {"artists": artists.list_artists(conn, q, scene, sort), "scenes": artists.list_scenes(conn),
+    least = artists.min_songs(conn)
+    found = artists.list_artists(conn, q, scene, sort)
+    for a in found:
+        a["hidden"] = a["songs"] < least
+    return {"artists": found, "scenes": artists.list_scenes(conn), "min_songs": least,
             "no_artist": no_artist, "guessed_spotify": guessed, "pictures": pictures}
+
+
+class ArtistSettings(BaseModel):
+    min_songs: int
+
+
+@app.patch("/api/artists/settings")
+def artist_settings(body: ArtistSettings, conn=Depends(get_conn)):
+    """Minimum songs: artists with fewer are hidden in the Artists tab and get no Rekordbox playlist."""
+    if not 1 <= body.min_songs <= 1000:
+        raise AppError("bad_number", "Pick a number from 1 up.")
+    with db.tx(conn):
+        db.set_setting(conn, "artists_min_songs", str(body.min_songs))
+    return {"min_songs": body.min_songs}
 
 
 @app.get("/api/artists/{artist_id}")

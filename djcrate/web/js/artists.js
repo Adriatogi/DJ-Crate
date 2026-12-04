@@ -6,7 +6,7 @@ import { del, get, native, patch, post, put } from "./api.js";
 import { emit, store } from "./store.js";
 import { confirmDialog, debounce, errorToast, fill, h, menu, modal, promptDialog, toast } from "./ui.js";
 
-const state = { q: "", sort: "name", scene: null, data: null, selected: null };
+const state = { q: "", sort: "name", scene: null, data: null, selected: null, showHidden: false };
 let extrasBusy = false;
 let extrasAt = 0;
 store.viewNames = store.viewNames || {};
@@ -125,22 +125,45 @@ function renderList() {
     h("button", { class: "chip add", onclick: newScene }, "+ Scene"));
 
   const scene = state.scene ? d.scenes.find((s) => s.id === state.scene) : null;
-  const items = d.artists.map((a) => h("div", {
-    class: `nav-item artist-item${state.selected === `artist:${a.id}` ? " active" : ""}`, onclick: () => openArtist(a),
-  }, avatar(a, 26), h("span", { class: "name" }, a.name), h("span", { class: "count" }, a.songs)));
+  const row = (a) => h("div", {
+    class: `nav-item artist-item${state.selected === `artist:${a.id}` ? " active" : ""}${a.hidden ? " dim" : ""}`, onclick: () => openArtist(a),
+  }, avatar(a, 26), h("span", { class: "name" }, a.name), h("span", { class: "count" }, a.songs));
+  // In a scene every member shows; elsewhere artists below "Min. songs" go to the Hidden section.
+  const shown = scene ? d.artists : d.artists.filter((a) => !a.hidden);
+  const hidden = scene ? [] : d.artists.filter((a) => a.hidden);
+  const items = shown.map(row);
+
+  const least = h("input", { type: "number", min: "1", value: String(d.min_songs || 1), class: "min-songs",
+    title: "Artists with fewer songs are hidden here and get no Rekordbox playlist" });
+  least.addEventListener("change", async () => {
+    const n = Number(least.value);
+    if (!Number.isInteger(n) || n < 1) { least.value = String(d.min_songs || 1); return; }
+    try { await patch("/api/artists/settings", { min_songs: n }); loadList(); } catch (e) { errorToast(e); }
+  });
+  const hiddenSection = hidden.length ? h("div", { class: "hidden-artists" },
+    h("button", { class: "side-title hidden-toggle", onclick: () => { state.showHidden = !state.showHidden; renderList(); } },
+      h("span", {}, `${state.showHidden ? "▾" : "▸"} Hidden · ${hidden.length}`),
+      h("span", { class: "muted small", style: { textTransform: "none", letterSpacing: 0, fontWeight: 400 } },
+        `fewer than ${d.min_songs} song${d.min_songs === 1 ? "" : "s"}`)),
+    state.showHidden ? h("div", { class: "artist-list" }, hidden.map(row),
+      h("p", { class: "muted small side-pad" }, "Hidden artists don't get a playlist in Rekordbox. Their songs still go out in crates, sets and scenes.")) : null) : null;
 
   side.replaceChildren(
     h("div", { class: "side-actions" }, search, h("div", { class: "row gap" }, sort,
-      h("button", { class: "btn small grow", title: "Copy the whole library into folders: Crates/, Artists/ and Scenes/", onclick: exportLibrary }, "Export as folders…"))),
+      h("button", { class: "btn small grow", title: "Copy the whole library into folders: Crates/, Artists/ and Scenes/", onclick: exportLibrary }, "Export as folders…")),
+      h("label", { class: "row gap small", title: "Artists with fewer songs are hidden here and get no Rekordbox playlist" },
+        "Min. songs", least, h("span", { class: "muted" }, "per artist"))),
     h("div", { class: "side-pad" }, scenes,
       scene ? h("button", { class: `nav-item${state.selected === `scene:${scene.id}` ? " active" : ""}`, onclick: () => openScene(scene) },
         h("span", { class: "icon" }, "◎"), h("span", { class: "name" }, `All songs in ${scene.name}`)) : null,
       d.no_artist ? h("button", { class: "nav-item", title: "Songs not linked to an artist yet", onclick: () => { emit("show-tab", "crates"); emit("select-view", "smart:no_artist"); } },
         h("span", { class: "icon" }, "?"), h("span", { class: "name" }, "No Artist"), h("span", { class: "count" }, d.no_artist)) : null),
     picturesLine(d.pictures),
-    h("div", { class: "side-title" }, h("span", {}, scene ? `Artists in ${scene.name}` : `Artists · ${d.artists.length}`)),
+    h("div", { class: "side-title" }, h("span", {}, scene ? `Artists in ${scene.name}` : `Artists · ${shown.length}`)),
     h("div", { class: "artist-list" }, items.length ? items
-      : h("p", { class: "muted small side-pad" }, state.q ? "No artist matches." : scene ? "No artists in this scene yet. Open an artist and use + Scene." : "No artists yet.")));
+      : h("p", { class: "muted small side-pad" }, state.q ? "No artist matches." : scene ? "No artists in this scene yet. Open an artist and use + Scene."
+        : hidden.length ? `Every artist has fewer than ${d.min_songs} songs. Lower “Min. songs” or open Hidden.` : "No artists yet.")),
+    hiddenSection);
 }
 
 // One line under the search box: how pictures from Spotify are coming along, and why if they aren't.

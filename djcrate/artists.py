@@ -250,6 +250,14 @@ def list_artists(conn, q: str = "", scene_id: int | None = None, sort: str = "na
     return sorted(out, key=key)
 
 
+def min_songs(conn) -> int:
+    """Artists with fewer songs than this are hidden in the Artists tab and get no Rekordbox playlist."""
+    try:
+        return max(1, int(db.get_setting(conn, "artists_min_songs", "1") or 1))
+    except ValueError:
+        return 1
+
+
 def get_artist(conn, artist_id: int) -> dict:
     a = conn.execute("SELECT * FROM artists WHERE id = ?", (artist_id,)).fetchone()
     if not a:

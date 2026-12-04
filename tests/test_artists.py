@@ -384,3 +384,26 @@ def test_find_on_spotify_brings_the_picture(client, lib, monkeypatch):
     r = client.post(f"/api/artists/{aid}/spotify", json=found[0]).json()["artist"]
     assert r["on_spotify"] and r["image_url"] == "https://img/p.jpg"
 
+
+
+def test_min_songs_hides_artists_and_keeps_them_out_of_rekordbox(client, lib, make_mp3):
+    conn = lib.conn()
+    a1 = spotify_song(conn, "s1", "One", ["Remble"])
+    a2 = spotify_song(conn, "s2", "Two", ["Remble"])
+    solo = spotify_song(conn, "s3", "Solo", ["One Timer"])
+    for tid, name in ((a1, "One.mp3"), (a2, "Two.mp3"), (solo, "Solo.mp3")):
+        make_mp3(lib.library / name)
+        conn.execute("UPDATE tracks SET file_rel_path = ?, download_status = 'done' WHERE id = ?", (name, tid))
+    ids = {a["name"]: a["id"] for a in client.get("/api/artists").json()["artists"]}
+    sid = client.post("/api/scenes", json={"name": "Bay Area"}).json()["id"]
+    client.post(f"/api/scenes/{sid}/artists", json={"artist_id": ids["One Timer"]})
+    assert b'Name="One Timer"' in rekordbox.build_export(lib, conn)[0]          # default 1: nothing hidden
+
+    assert client.patch("/api/artists/settings", json={"min_songs": 0}).status_code == 400
+    client.patch("/api/artists/settings", json={"min_songs": 2})
+    r = client.get("/api/artists").json()
+    assert r["min_songs"] == 2
+    assert {a["name"]: a["hidden"] for a in r["artists"]} == {"Remble": False, "One Timer": True}
+    xml = rekordbox.build_export(lib, conn)[0]
+    assert b'Name="Remble"' in xml and b'Name="One Timer"' not in xml           # hidden: no artist playlist
+    assert b'Name="Bay Area"' in xml                                             # but its scene still goes out
