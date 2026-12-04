@@ -15,8 +15,11 @@ def clean():
 
 def fake_run(monkeypatch, stdout="", stderr="", rc=0, write=True):
     calls = []
+    real = subprocess.run
 
     def run(cmd, **kw):
+        if not (len(cmd) > 2 and cmd[1] == "-c" and "extract_cookies_from_browser" in cmd[2]):
+            return real(cmd, **kw)   # only fake the cookie read (not e.g. yt-dlp --version)
         calls.append(cmd)
         if write and rc == 0:
             open(cmd[5], "w").write("# Netscape HTTP Cookie File\n")
@@ -152,3 +155,7 @@ def test_failed_test_route_returns_the_reason(client, lib, monkeypatch):
     client.patch("/api/settings", json={"cookies_browser": "chrome"})
     r = client.post("/api/cookies/test").json()
     assert r["ok"] is False and r["code"] == "keychain" and "no key found" in r["output"]
+
+
+def test_soundcloud_cookies_are_kept_for_go_plus():
+    assert "soundcloud.com" in cookies.KEEP_DOMAINS

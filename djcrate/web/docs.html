@@ -22,7 +22,6 @@
 <ul class="principles">
   <li><b>The DJ decides.</b> There is no recommendation algorithm, no "next song" suggestions and no auto-mixing, and there won't be. DJ Crate remembers what <i>you</i> found (your mixes, samples, notes and sets) and makes it easy to find again. It gives facts such as BPM, key and what samples what. It never picks for you.</li>
   <li><b>Suggestions are never applied on their own.</b> Genius samples and YouTube search results are always clicked, ticked or pasted by you.</li>
-  <li><b>One source for your library: Spotify.</b> To add a song, add it to a Spotify playlist and import it. Songs don't live only inside DJ Crate.</li>
   <li><b>You choose the audio.</b> You paste the link. The length check helps you catch the wrong version, but it never swaps one in silently.</li>
   <li><b>Local and yours.</b> Everything is in your library folder on your Mac. No account, no cloud. Backups are automatic.</li>
   <li><b>Rekordbox stays in charge of performance.</b> DJ Crate never touches Rekordbox's database. The two only talk through files Rekordbox officially reads and writes.</li>
@@ -95,6 +94,15 @@
   <li>Send crates and sets to Rekordbox, import the playlists there and perform.</li>
 </ol>
 
+<h2 id="logic">Edits, remixes and Logic Pro</h2>
+<p>Logic Pro (or Ableton, FL Studio…) has no library or playlists, so there's nothing to sync: songs go in as files, and come back out as new files you <b>Bounce</b>. DJ Crate helps both ways.</p>
+<ol>
+  <li><b>Songs out:</b> on a crate or folder in the sidebar, <b>⋯ → Export as folder…</b> copies its songs into a normal folder (sub-folders for DJ Crate folders). Drag them into Logic, or hand the folder to a friend. They're real copies, so nothing in your library changes.</li>
+  <li><b>Edits back in:</b> in Logic, <b>File → Bounce</b> into your library's <b>Edits</b> folder (the <b>Edits</b> view in the sidebar has an <b>Open Edits folder</b> button). DJ Crate notices the new file within a few seconds and asks you to review it: title, artist and <b>Made by</b> (saved as the file's Remixer tag, which Rekordbox shows).</li>
+  <li><b>Bounce again with the same name</b> (Logic asks "Replace?") and DJ Crate offers to update that song. Its path stays the same, so Rekordbox keeps it. A new name is a new song.</li>
+</ol>
+<p>Edits and remixes are their own songs, like in the real world. They stay in the Edits folder, which is inside your library, so Rekordbox can import them like everything else.</p>
+
 <h2 id="faq">FAQ</h2>
 
 <h3 id="faq-xml">How do I update the Rekordbox XML?</h3>
@@ -141,6 +149,16 @@
   <li>DJ Crate only <i>reads</i> playlists: names, artists, albums, lengths and covers. It never changes anything in your Spotify account.</li>
 </ul>
 
+<h3 id="faq-quality">MP3, AIFF, WAV: which quality do I have?</h3>
+<p>Each song shows its quality next to its length: <b>MP3 192</b>, <b>MP3 320</b>, <b>AIFF</b> or <b>WAV</b>.</p>
+<ul>
+  <li><b>Downloads</b> are MP3 192 (constant bitrate, so cues stay put on CDJs). YouTube itself only has about 130–160 kbps, so saving them as AIFF wouldn't sound better, just be bigger.</li>
+  <li><b>AIFF and WAV</b> (bought music, edits bounced from Logic) are lossless and stay that way. DJ Crate never converts anything unless you ask.</li>
+  <li><b>Convert</b> by clicking a lossless song's quality tag: <b>WAV → AIFF</b> loses nothing and makes tags (title, artist, cover) show up in Rekordbox; <b>→ MP3 320</b> is about 5× smaller but lossy, for good. The original can be kept in the library's <b>Originals</b> folder for editing again later.</li>
+  <li>Converting gives the file a new extension. If the song is already in Rekordbox, right-click it there → <b>Relocate</b> and pick the new file.</li>
+  <li>Very old CDJs (roughly before 2010) can't play AIFF; MP3 plays everywhere.</li>
+</ul>
+
 <h3 id="faq-cookies">YouTube says "Sign in to confirm you're not a bot". What do cookies do?</h3>
 <p>Some videos (age-restricted ones, or when YouTube gets suspicious) only download when you're signed in. <b>Settings → Downloads → Use cookies from browser</b> lets DJ Crate use the YouTube sign-in from a browser on this Mac.</p>
 <ol>
@@ -149,7 +167,7 @@
   <li><b>Chrome, Brave, Edge:</b> macOS asks whether DJ Crate may use "Chrome Safe Storage". Enter your Mac password and choose <b>Always Allow</b> (choosing Deny is the usual reason cookies "don't work").</li>
   <li><b>Safari:</b> needs Full Disk Access. System Settings → Privacy &amp; Security → Full Disk Access → turn on DJ Crate.</li>
 </ol>
-<p>DJ Crate keeps only YouTube and Google cookies, in a private file on this Mac, and reads them again every few hours. Turning cookies off deletes that file.</p>
+<p>DJ Crate keeps only YouTube, Google and SoundCloud cookies (signed in to SoundCloud Go+, downloads start from its better-quality source; they're still saved as MP3 192), in a private file on this Mac, and reads them again every few hours. Turning cookies off deletes that file.</p>
 
 <h2 id="backups">Backups and a new Mac</h2>
 <p>You need two separate backups: the <b>library folder</b> (every MP3 plus DJ Crate's data in <code>.djcrate/</code>), and <b>Rekordbox's own backup</b> (cues, grids, playlists, My Tags: File → Library → Backup Library). DJ Crate also saves its database every day, keeping the last 14, and <a href="#" data-tab="settings">Settings</a> can export and import your crates.</p>

@@ -2,6 +2,7 @@
 // samples. One card for the whole app: the Crates side panel, and Cutting's
 // right panel (via songCard).
 
+import { qualityTag } from "./edits.js";
 import { patch, post } from "./api.js";
 import { cleanSection } from "./cleanver.js";
 import { samplesSection } from "./samples.js";
@@ -81,15 +82,18 @@ export function songCard(t, { onClose = null, extra = null, openSong, openTitle,
     h("div", { class: "section-title" }, "Metadata"),
     field("Title", "title"),
     field("Artists (all, including features)", "artists"),
+    field(t.is_edit ? "Made by (who made this edit)" : "Remixer / made by", "remixer", { placeholder: "e.g. Mike — saved as the Remixer tag" }),
     field("Album", "album"),
     field("Release date", "release_date", { placeholder: "YYYY-MM-DD" }),
-    h("div", { class: "muted small" }, "Editing these updates the MP3's tags. The filename stays the same so Rekordbox keeps its link."),
+    h("div", { class: "muted small" }, "Editing these updates the file's tags. The filename stays the same so Rekordbox keeps its link."),
     h("div", { class: "section-title" }, "File"),
     h("div", { class: "kv" },
       h("div", { class: "k" }, "Status"), h("div", { class: "v" }, statusText(t)),
       h("div", { class: "k" }, "Spotify length"), h("div", { class: "v" }, fmtMs(t.duration_ms)),
       h("div", { class: "k" }, "BPM"), h("div", { class: "v", title: t.bpm ? "" : "Not in your Rekordbox export yet" }, fmtBpm(t.bpm)),
       h("div", { class: "k" }, "Key"), h("div", { class: "v", title: t.musical_key ? "" : "Not in your Rekordbox export yet" }, fmtKey(t.musical_key)),
+      t.audio_format ? [h("div", { class: "k" }, "Quality"), h("div", { class: "v" }, qualityTag(t, { big: true }),
+        ["aiff", "wav"].includes((t.audio_format || "").split(" ")[0]) ? h("span", { class: "muted small" }, " lossless · click to convert") : null)] : null,
       h("div", { class: "k" }, "File length"), h("div", { class: "v" }, t.file_duration_ms ? lengthLine : "–"),
       h("div", { class: "k" }, "File"), h("div", { class: "v" }, t.file_rel_path || "–"),
       t.isrc ? [h("div", { class: "k" }, "ISRC"), h("div", { class: "v" }, t.isrc)] : null,

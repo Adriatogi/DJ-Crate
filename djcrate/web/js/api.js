@@ -56,7 +56,8 @@ export const native = {
   },
   async pickFile(kind = "mp3", promptText = "File path:") {
     if (bridge()) return await bridge().pick_file(kind);
-    return serverPick({ kind: "file", extensions: kind === "xml" || kind === "mp3" || kind === "zip" ? [kind] : [] }, promptText);
+    const exts = { audio: ["mp3", "aiff", "aif", "wav"], mp3: ["mp3"], xml: ["xml"], zip: ["zip"] }[kind] || [];
+    return serverPick({ kind: "file", extensions: exts }, promptText);
   },
   async restart() {
     if (bridge()) return await bridge().restart();

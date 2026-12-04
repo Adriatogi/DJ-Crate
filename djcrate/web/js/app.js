@@ -1,6 +1,7 @@
 // App shell: tabs, status polling, status strip, banners, startup/crash
 // screens, Activity panel, keyboard shortcuts.
 
+import { editsBanner, exportProgress } from "./edits.js";
 import { get, native, post } from "./api.js";
 import { swapVersion } from "./cleanver.js";
 import { autofillProgress, initCrates, refreshSidebar, refreshTracks, selectView } from "./crates.js";
@@ -91,6 +92,7 @@ async function poll() {
   renderProgress(s);
   renderBanners(s);
   renderOnboarding(s);
+  exportProgress(s);
   if (libStatus === "ok") {
     const q = s.queue;
     const key = `${q.queued}|${q.running}|${q.failed}|${q.interrupted}`;
@@ -280,6 +282,8 @@ function renderBanners(s) {
   if (s.spotify.client_id_set && !s.spotify.connected && everConnected) {
     b.push(h("div", { class: "banner info" }, "Logged out of Spotify. Your crates are safe — log in again to import or re-sync."));
   }
+  const ed = editsBanner(s);
+  if (ed) b.push(ed);
   el.replaceChildren(...b);
 }
 

@@ -1,4 +1,5 @@
-"""Files on disk: naming, missing-file scan, relocate, folder import, trash."""
+"""Files on disk: naming, missing-file scan, relocate, folder import, trash, converting
+between formats, and exporting a crate as a plain folder."""
 
 import logging
 import os
@@ -76,13 +77,16 @@ def relocate(state, conn, track_id: int, new_path: Path) -> dict:
     new_path = Path(new_path).expanduser()
     if not new_path.is_file():
         raise AppError("not_found", "That file doesn't exist.")
-    if new_path.suffix.lower() != ".mp3":
-        raise AppError("not_mp3", "Pick an MP3 file.")
+    if not tags.is_audio(new_path):
+        raise AppError("not_audio", "Pick an MP3, AIFF or WAV file.")
     dur = tags.duration_ms(new_path)
     conn.execute(
-        "UPDATE tracks SET file_rel_path = ?, file_duration_ms = ?, download_status = 'done', updated_at = datetime('now') WHERE id = ?",
-        (state.rel_path(new_path), dur, track_id),
+        "UPDATE tracks SET file_rel_path = ?, file_duration_ms = ?, audio_format = ?, download_status = 'done', "
+        "updated_at = datetime('now') WHERE id = ?",
+        (state.rel_path(new_path), dur, tags.audio_format(new_path), track_id),
     )
+    from . import edits
+    edits.sync_signature(state, conn, track_id)
     return db.get_track(conn, track_id)
 
 
@@ -115,7 +119,7 @@ def auto_relocate_preview(state, conn, folder: Path, track_ids: list[int] | None
 # ---------------------------------------------------------------- folder import
 
 def import_folder(state, conn, folder: Path) -> dict:
-    """Add MP3s you already have as downloaded tracks (deduped). Files stay where
+    """Add MP3s, AIFFs and WAVs you already have as downloaded tracks (deduped). Files stay where
     they are; anything unreadable is skipped and listed."""
     folder = Path(folder).expanduser()
     if not folder.is_dir():
@@ -127,8 +131,8 @@ def import_folder(state, conn, folder: Path) -> dict:
             if f.startswith("."):
                 continue
             p = Path(root) / f
-            if p.suffix.lower() != ".mp3":
-                skipped.append({"file": str(p), "reason": "Not an MP3"})
+            if not tags.is_audio(p):
+                skipped.append({"file": str(p), "reason": "Not an MP3, AIFF or WAV"})
                 continue
             try:
                 meta = tags.read_tags(p)
@@ -141,14 +145,195 @@ def import_folder(state, conn, folder: Path) -> dict:
                 imported.append(same_file["id"])
                 existing += 1
                 continue
-            tid, created = db.upsert_track(conn, {**meta, "is_manual": 1})
+            tid, created = db.upsert_track(conn, {**{k: v for k, v in meta.items() if k != "audio_format"}, "is_manual": 1})
             row = conn.execute("SELECT file_rel_path, download_status FROM tracks WHERE id = ?", (tid,)).fetchone()
             if created or not row["file_rel_path"] or row["download_status"] == "missing":
                 conn.execute(
-                    "UPDATE tracks SET file_rel_path = ?, file_duration_ms = ?, download_status = 'done' WHERE id = ?",
-                    (rel, meta["file_duration_ms"], tid),
+                    "UPDATE tracks SET file_rel_path = ?, file_duration_ms = ?, audio_format = ?, download_status = 'done' WHERE id = ?",
+                    (rel, meta["file_duration_ms"], meta["audio_format"], tid),
                 )
             if not created:
                 existing += 1
             imported.append(tid)
     return {"track_ids": imported, "imported": len(imported) - existing, "already_known": existing, "skipped": skipped}
+
+
+# ---------------------------------------------------------------- formats & converting
+
+ORIGINALS_DIR = "Originals"   # lossless files kept after converting (not in crates or Rekordbox export)
+EDITS_DIR = "Edits"           # where edits from Logic & co. live (see edits.py)
+
+
+def keep_original(state, path: Path) -> Path:
+    """Move a file into <Library>/Originals/ instead of deleting it. A file outside the library
+    (imported from your own folders) is simply left where it is: it's already yours to keep."""
+    if not path.resolve().is_relative_to(state.library.resolve()):
+        return path
+    folder = state.library / ORIGINALS_DIR
+    folder.mkdir(exist_ok=True)
+    dest = unique_path(folder, path.stem, path.suffix)
+    path.replace(dest)
+    log.info("Kept original %s → %s", path.name, dest)
+    return dest
+
+
+def fill_formats(state) -> int:
+    """Fill in the format/quality of songs that don't have it yet (libraries from before v19).
+    Only reads file headers; nothing is changed on disk."""
+    root = state.library
+    conn = state.conn()
+    try:
+        rows = conn.execute("SELECT id, file_rel_path FROM tracks WHERE audio_format IS NULL AND file_rel_path IS NOT NULL "
+                            "AND download_status = 'done'").fetchall()
+        done = 0
+        for r in rows:
+            if state.library != root:   # switched library meanwhile: stop (it runs again on next open)
+                break
+            rel = Path(r["file_rel_path"])
+            p = rel if rel.is_absolute() else root / rel
+            fmt = tags.audio_format(p) if p.is_file() else None
+            if fmt:
+                conn.execute("UPDATE tracks SET audio_format = ? WHERE id = ?", (fmt, r["id"]))
+                done += 1
+        return done
+    finally:
+        conn.close()
+
+
+CONVERT_TARGETS = {"mp3": (".mp3", ["-c:a", "libmp3lame", "-b:a", "320k"]), "aiff": (".aiff", None)}
+
+
+def is_float_wav(path: Path) -> bool:
+    """32-bit float WAV (Logic can bounce these). AIFF can't hold float, so converting would clip."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4096)
+        i = head.find(b"fmt ")
+        if i < 0:
+            return False
+        fmt = int.from_bytes(head[i + 8:i + 10], "little")
+        if fmt == 0xFFFE:   # WAVE_FORMAT_EXTENSIBLE: the real format is the first 2 bytes of the sub-format GUID
+            fmt = int.from_bytes(head[i + 32:i + 34], "little")
+        return fmt == 3
+    except OSError:
+        return False
+
+
+def convert(state, conn, track_id: int, to: str, keep: bool = True) -> dict:
+    """Convert a song's file: WAV/AIFF → MP3 320 (smaller, lossy), or WAV → AIFF (lossless; tags
+    work everywhere). Same folder and name with the new extension; tags and cover carried over.
+    The old file goes to Originals/ (keep) or the macOS Trash, only once the song points at the new one.
+    Runs ffmpeg outside any database transaction (long files take a while)."""
+    from . import edits, tools
+    import subprocess
+    track = db.get_track(conn, track_id)
+    if not track or not track.get("file_rel_path"):
+        raise AppError("no_file", "This song has no file to convert.")
+    src = state.abs_path(track["file_rel_path"])
+    if not src.is_file():
+        raise AppError("missing_file", "That file is missing — Relocate it first.")
+    kind = tags.kind_of(src)
+    if to not in CONVERT_TARGETS or kind == to or (to == "aiff" and kind != "wav") or (to == "mp3" and kind == "mp3"):
+        raise AppError("bad_convert", "That conversion isn't available for this file.")
+    if to == "aiff" and is_float_wav(src):
+        raise AppError("float_wav", "This WAV is 32-bit float, which AIFF can't hold without clipping. Keep it as WAV, "
+                       "or convert to MP3 320.")
+    ffdir = tools.ffmpeg_dir()
+    if not ffdir:
+        raise AppError("ffmpeg_missing", "ffmpeg is needed to convert.")
+    ext, codec = CONVERT_TARGETS[to]
+    if codec is None:   # AIFF: same bit depth as the WAV, so nothing is lost
+        bits = getattr(tags._open(src).info, "bits_per_sample", 16) or 16
+        codec = ["-c:a", {24: "pcm_s24be", 32: "pcm_s32be"}.get(bits, "pcm_s16be")]
+    dest = unique_path(src.parent, src.stem, ext)
+    tmp = dest.with_name(f".{dest.stem}.converting{ext}")
+    cover = _cover_of(src)
+    try:
+        out = subprocess.run([str(Path(ffdir) / "ffmpeg"), "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
+                              "-map", "0:a:0", "-vn", "-map_metadata", "-1", *codec, str(tmp)], capture_output=True, text=True)
+        if out.returncode != 0 or not tmp.is_file():
+            raise AppError("convert_failed", "Converting failed: " + ((out.stderr or "").strip().splitlines() or ["?"])[-1])
+        tags.write_tags(tmp, track, *(cover or (None,)))
+        tmp.replace(dest)
+    except AppError:
+        tmp.unlink(missing_ok=True)
+        raise
+    except Exception as e:
+        tmp.unlink(missing_ok=True)
+        log.exception("Converting track %s failed", track_id)
+        raise AppError("convert_failed", f"Converting failed: {e}")
+    try:
+        with db.tx(conn):
+            conn.execute("UPDATE tracks SET file_rel_path = ?, audio_format = ?, file_duration_ms = ?, updated_at = datetime('now') "
+                         "WHERE id = ?", (state.rel_path(dest), tags.audio_format(dest), tags.duration_ms(dest), track_id))
+            edits.sync_signature(state, conn, track_id)
+    except Exception:
+        dest.unlink(missing_ok=True)   # the song still points at the original, which hasn't moved
+        raise
+    kept = None
+    if keep:
+        kept = keep_original(state, src)
+    else:
+        trash(src)
+    return {"track": db.get_track(conn, track_id), "kept": str(kept) if kept else None}
+
+
+def _cover_of(path: Path):
+    """(bytes, mime) of the file's cover art, or None."""
+    try:
+        audio = tags._open(path)
+        for frame in (audio.tags or {}).values():
+            if getattr(frame, "FrameID", "") == "APIC":
+                return frame.data, frame.mime
+    except Exception:
+        pass
+    return None
+
+
+# ---------------------------------------------------------------- export a crate as a folder
+
+def export_plan(state, conn, crate_id: int) -> list[tuple[Path, Path]]:
+    """(source file, relative destination) for every downloaded song in a crate, folder or set
+    folder. Folders become sub-folders. Songs whose file is missing are left out (reported)."""
+    crate = conn.execute("SELECT * FROM crates WHERE id = ?", (crate_id,)).fetchone()
+    if not crate:
+        raise AppError("not_found", "That crate doesn't exist.")
+    out = []
+
+    def walk(cid: int, rel: Path):
+        rows = conn.execute(
+            f"SELECT t.* FROM crate_tracks ct JOIN tracks t ON t.id = ct.track_id WHERE ct.crate_id = ? "
+            f"AND ct.removed_from_source = 0 AND {db.ACTIVE} ORDER BY ct.position", (cid,)).fetchall()
+        for t in rows:
+            if t["download_status"] == "done" and t["file_rel_path"]:
+                src = state.abs_path(t["file_rel_path"])
+                out.append((src, rel / f"{safe_filename(t['title'], t['artists'])}{src.suffix.lower()}"))
+        for child in conn.execute("SELECT id, name FROM crates WHERE parent_id = ? ORDER BY position", (cid,)):
+            walk(child["id"], rel / safe_filename(child["name"], ""))
+
+    walk(crate_id, Path(safe_filename(crate["name"], "")))
+    return out
+
+
+def export_folder(plan: list[tuple[Path, Path]], dest_root: Path, progress=None) -> dict:
+    """Copy the files (real copies, nothing kept in sync). Existing files are never overwritten."""
+    import shutil
+    copied, skipped, missing = 0, 0, []
+    for i, (src, rel) in enumerate(plan):
+        if progress:
+            progress(i, len(plan))
+        if not src.is_file():
+            missing.append(str(rel))
+            continue
+        dest = dest_root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            if dest.stat().st_size == src.stat().st_size:   # exported before: already there
+                skipped += 1
+                continue
+            dest = unique_path(dest.parent, dest.stem, dest.suffix)
+        shutil.copy2(src, dest)
+        copied += 1
+    if progress:
+        progress(len(plan), len(plan))
+    return {"copied": copied, "already_there": skipped, "missing": missing, "folder": str(dest_root / plan[0][1].parts[0]) if plan else str(dest_root)}

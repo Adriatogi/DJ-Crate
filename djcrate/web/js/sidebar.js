@@ -1,11 +1,12 @@
 // Left sidebar: smart crates, folder/crate tree, drag to nest, drop songs onto crates.
 
+import { exportCrateFolder } from "./edits.js";
 import { del, patch, post } from "./api.js";
 import { emit, findCrate, store } from "./store.js";
 import { confirmDialog, errorToast, h, menu, promptDialog, toast } from "./ui.js";
 
 const SMART_ICONS = {
-  all: "◉", needs_link: "🔗", to_download: "⬇", downloaded: "✓", check_version: "⚠", missing: "!", clean_versions: "🔇", no_crate: "○",
+  all: "◉", needs_link: "🔗", to_download: "⬇", downloaded: "✓", edits: "✂", check_version: "⚠", missing: "!", clean_versions: "🔇", no_crate: "○",
   hidden: "◌", trash: "🗑",
 };
 
@@ -25,7 +26,7 @@ export function renderSidebar() {
   },
     h("span", { class: "icon" }, SMART_ICONS[s.key] || "•"),
     h("span", { class: "name" }, s.name),
-    h("span", { class: "count" }, ["check_version", "missing", "clean_versions", "no_crate", "hidden", "trash"].includes(s.key) && !s.count ? "" : s.count),
+    h("span", { class: "count" }, ["check_version", "missing", "clean_versions", "no_crate", "edits", "hidden", "trash"].includes(s.key) && !s.count ? "" : s.count),
   );
   // Hidden and Trash sit at the end of the same list, after a divider. Songs there don't count anywhere else.
   const bins = (data.bins || []).map(item);
@@ -83,6 +84,7 @@ export function crateMenu(anchor, c) {
     items.push({ label: "New folder inside…", fn: () => newCrate("folder", c.id) });
   }
   if (c.kind === "spotify") items.push({ label: "↻ Re-sync from Spotify", fn: () => emit("resync", c.id) });
+  items.push({ label: "Export as folder…", fn: () => exportCrateFolder(c) });
   items.push("-", { label: c.kind === "folder" ? "Delete folder…" : "Delete crate…", danger: true, fn: () => deleteCrate(c) });
   menu(anchor, items);
 }

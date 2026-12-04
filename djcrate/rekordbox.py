@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
-from . import __version__, db, setboard
+from . import __version__, db, setboard, tags
 from .state import state
 
 log = logging.getLogger("djcrate.rekordbox")
@@ -234,7 +234,7 @@ def build_export(st, conn) -> tuple[bytes, dict]:
             continue
         ids[t["id"]] = t["id"]
         a = {"TrackID": str(t["id"]), "Name": t["title"], "Artist": t["artists"], "Album": t["album"],
-             "Kind": "MP3 File", "Location": path_to_location(p)}
+             "Kind": tags.KINDS.get(tags.kind_of(p) or "mp3", "MP3 File"), "Location": path_to_location(p)}
         year = (t["release_date"] or "")[:4]
         if year.isdigit():
             a["Year"] = year

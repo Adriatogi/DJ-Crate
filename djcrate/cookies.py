@@ -27,7 +27,8 @@ log = logging.getLogger("djcrate.cookies")
 
 MAX_AGE_S = 6 * 3600
 EXPORT_TIMEOUT_S = 180   # long enough to answer the Keychain prompt
-KEEP_DOMAINS = ("youtube.com", "google.com", "googlevideo.com", "youtu.be")
+KEEP_DOMAINS = ("youtube.com", "google.com", "googlevideo.com", "youtu.be",
+                "soundcloud.com")   # with Go+, SoundCloud gives a better source (256 kbps AAC); still saved as MP3 192
 SIGNED_IN_NAMES = ("SAPISID", "__Secure-3PAPISID", "__Secure-1PSID", "LOGIN_INFO", "SID")
 
 # Chromium-based browsers keep profiles in these folders (under ~/Library/Application Support).

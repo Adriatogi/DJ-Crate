@@ -1,6 +1,7 @@
 // Track table: rows, link pasting, Find YouTube link, inline player, flags,
 // multi-select (checkboxes only — no Shift-click ranges) and bulk actions.
 
+import { qualityTag } from "./edits.js";
 import { get, native, patch, post } from "./api.js";
 import { cleanBadge, findTag, otherCopy, swapOwed, swapVersion } from "./cleanver.js";
 import { drag } from "./sidebar.js";
@@ -138,7 +139,7 @@ function rowFor(t) {
       t.trash ? h("div", { class: "muted small trash-why" }, trashWhy(t.trash)) : null)),
     opens(h("td", { class: "artist", title: `${t.artists}\nClick to open song details` }, t.artists)),
     h("td", { class: "c-album muted", title: t.album }, t.album),
-    h("td", { class: "c-time muted" }, fmtMs(t.duration_ms ?? t.file_duration_ms)),
+    h("td", { class: "c-time muted" }, fmtMs(t.duration_ms ?? t.file_duration_ms), qualityTag(t)),
     h("td", { class: "c-bpm muted", title: t.bpm ? "" : NO_ANALYSIS }, fmtBpm(t.bpm)),
     h("td", { class: "c-key muted", title: t.musical_key ? "" : NO_ANALYSIS }, fmtKey(t.musical_key)),
     h("td", { class: "c-mytags" }, mytagChips(t)),
@@ -314,7 +315,7 @@ function actionButton(t) {
 }
 
 export async function relocateTrack(t) {
-  const path = await native.pickFile("mp3", "Path to the MP3:");
+  const path = await native.pickFile("audio", "Path to the audio file (MP3, AIFF or WAV):");
   if (!path) return;
   try {
     const r = await post("/api/library/relocate", { track_id: t.id, path });

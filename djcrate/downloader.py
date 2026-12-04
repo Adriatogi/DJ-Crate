@@ -18,7 +18,7 @@ from pathlib import Path
 
 import httpx
 
-from . import config, cookies as browser_cookies, db, library, tags, tools
+from . import config, cookies as browser_cookies, db, edits, library, tags, tools
 
 log = logging.getLogger("djcrate.downloader")
 
@@ -534,7 +534,13 @@ class DownloadManager:
         if not self.state.library_reachable():
             raise _Requeue("library_missing")
         old = self.state.abs_path(track.get("file_rel_path"))
-        if old:
+        if old and tags.kind_of(old) not in (None, "mp3"):
+            # Downloading over an AIFF/WAV: never put MP3 audio in a .aiff, and never throw the lossless
+            # file away. It moves to Originals/ and the download sits next to it as an .mp3.
+            dest = library.unique_path(old.parent, old.stem, ".mp3")
+            if old.exists():
+                library.keep_original(self.state, old)
+        elif old:
             # Re-download keeps the same path on purpose: Rekordbox keeps its link to the file.
             dest = old
             if old.exists():
@@ -548,10 +554,11 @@ class DownloadManager:
         try:
             with db.tx(conn):
                 conn.execute(
-                    "UPDATE tracks SET file_rel_path = ?, file_duration_ms = ?, download_status = 'done', error_code = NULL, "
+                    "UPDATE tracks SET file_rel_path = ?, file_duration_ms = ?, audio_format = ?, download_status = 'done', error_code = NULL, "
                     "error_msg = NULL, tag_error = ?, link_auto = 0, updated_at = datetime('now') WHERE id = ?",
-                    (self.state.rel_path(dest), dur, tag_error, track["id"]),
+                    (self.state.rel_path(dest), dur, tags.audio_format(dest), tag_error, track["id"]),
                 )
+                edits.sync_signature(self.state, conn, track["id"])   # a new file is not a re-bounce
                 if job.get("on_done"):
                     # The new copy is in: now the song points at its link, with its clean/explicit label.
                     done = json.loads(job["on_done"])
