@@ -192,52 +192,6 @@ def test_library_export_layout(lib, make_mp3, tmp_path):
     assert library.export_folder(plan, dest)["copied"] == 0     # again: nothing duplicated
 
 
-def test_spotify_picture_and_find(client, lib, monkeypatch):
-    from djcrate import spotify
-    conn = lib.conn()
-    spotify_song(conn, "s1", "A", ["Remble"], ["rem"])
-    mine = manual_song(conn, "B", "Lil Pete")
-    db.set_setting(conn, "spotify_client_id", "x")
-
-    class FakeClient:
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-
-    from djcrate import api
-    monkeypatch.setattr(api, "_spotify_client", lambda conn: FakeClient())
-    monkeypatch.setattr(spotify, "artist_images", lambda c, ids: {"rem": "https://img/rem.jpg"})
-    monkeypatch.setattr(spotify, "search_artists", lambda c, q: [{"id": "pete", "name": "Lil Pete", "url": "u", "image_url": "https://img/p.jpg"}])
-    assert client.post("/api/artists/pictures").json()["updated"] == 1
-    ids = {x["name"]: x for x in client.get("/api/artists").json()["artists"]}
-    assert ids["Remble"]["image_url"] == "https://img/rem.jpg" and not ids["Lil Pete"]["on_spotify"]
-    found = client.get(f"/api/artists/{ids['Lil Pete']['id']}/spotify_search").json()["results"]
-    r = client.post(f"/api/artists/{ids['Lil Pete']['id']}/spotify", json=found[0]).json()["artist"]
-    assert r["on_spotify"] and r["image_url"] == "https://img/p.jpg"
-    assert mine
-
-
-def test_old_spotify_songs_get_exact_artists_without_resync(client, lib, monkeypatch):
-    from djcrate import api, spotify
-    conn = lib.conn()
-    with db.tx(conn):
-        old = db.upsert_track(conn, {"spotify_id": "trk1", "title": "EARFQUAKE", "artists": "Tyler, The Creator"})[0]
-    artists.backfill(lib)
-    assert [n for n, _ in names_on(conn, old)] == ["Tyler", "The Creator"]      # guessed from the name
-
-    class FakeClient:
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-    monkeypatch.setattr(api, "_spotify_client", lambda conn: FakeClient())
-    monkeypatch.setattr(spotify, "track_artists", lambda c, ids: {"trk1": [{"name": "Tyler, The Creator", "id": "tyl", "url": "u"}]})
-    assert client.post("/api/artists/sync_spotify").json()["updated"] == 1
-    assert names_on(conn, old) == [("Tyler, The Creator", "main")]
-    assert [a["name"] for a in client.get("/api/artists").json()["artists"]] == ["Tyler, The Creator"]
-    assert client.get("/api/artists").json()["artists"][0]["on_spotify"]
-    assert client.post("/api/artists/sync_spotify").json()["updated"] == 0     # nothing left to do
-
-
-# ---------------------------------------------------------------- regressions from review
-
 def test_resync_doesnt_undo_your_fix(client, lib):
     conn = lib.conn()
     tid = spotify_song(conn, "s1", "Song", ["Dave"], ["dave-us"])
@@ -312,32 +266,63 @@ def test_same_name_artists_get_their_own_export_folders(lib, make_mp3, tmp_path)
     assert folders == ["Artists/Future", "Artists/Future (2)"]
 
 
+class FakeClient:
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+
+
+def fake_spotify(monkeypatch):
+    from djcrate import api
+    monkeypatch.setattr(api, "_spotify_client", lambda conn: FakeClient())
+    monkeypatch.setattr(api, "spotify_connected", lambda *a: True)
+
+
+def test_old_spotify_songs_get_exact_artists_from_their_playlists(client, lib, monkeypatch):
+    from djcrate import spotify
+    conn = lib.conn()
+    with db.tx(conn):   # imported before artists existed: only the joined text
+        old = db.upsert_track(conn, {"spotify_id": "trk1", "title": "EARFQUAKE", "artists": "Tyler, The Creator"})[0]
+        cid = conn.execute("INSERT INTO crates (name, kind, spotify_playlist_id) VALUES ('Mix', 'spotify', 'pl1')").lastrowid
+        db.add_to_crate(conn, cid, [old], from_source=True)
+    artists.backfill(lib)
+    assert [n for n, _ in names_on(conn, old)] == ["Tyler", "The Creator"]      # guessed from the name
+    fake_spotify(monkeypatch)
+    asked = []
+    monkeypatch.setattr(spotify, "playlist_artists", lambda c, pid, max_requests=20: asked.append(pid) or
+                        {"trk1": [{"name": "Tyler, The Creator", "id": "tyl", "url": "u"}]})
+    r = client.post("/api/artists/sync_spotify").json()
+    assert asked == ["pl1"] and r["updated"] == 1 and r["left"] == 0
+    assert names_on(conn, old) == [("Tyler, The Creator", "main")]
+    assert [a["name"] for a in client.get("/api/artists").json()["artists"]] == ["Tyler, The Creator"]
+    assert conn.execute("SELECT count(*) FROM crate_tracks").fetchone()[0] == 1   # crate contents untouched
+    client.post("/api/artists/sync_spotify")
+    assert asked == ["pl1"]                                                        # nothing left: no more requests
+
+
 def test_spotify_slow_down_pauses_artist_extras(client, lib, monkeypatch):
-    from djcrate import api, spotify
+    from djcrate import spotify
     conn = lib.conn()
     with db.tx(conn):
-        for i in range(3):
-            db.upsert_track(conn, {"spotify_id": f"trk{i}", "title": f"S{i}", "artists": "A"})
-
-    class FakeClient:
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-    monkeypatch.setattr(api, "_spotify_client", lambda conn: FakeClient())
+        t = db.upsert_track(conn, {"spotify_id": "trk1", "title": "S", "artists": "A"})[0]
+        cid = conn.execute("INSERT INTO crates (name, kind, spotify_playlist_id) VALUES ('Mix', 'spotify', 'pl1')").lastrowid
+        db.add_to_crate(conn, cid, [t], from_source=True)
+    fake_spotify(monkeypatch)
     calls = []
 
-    def slow_down(c, ids, **kw):
-        calls.append(ids)
+    def slow_down(c, pid, max_requests=20):
+        calls.append(pid)
         e = spotify.SpotifyError("rate_limited", "slow down", 429)
         e.retry_after = 120
         raise e
-    monkeypatch.setattr(spotify, "track_artists", slow_down)
-    r = client.post("/api/artists/sync_spotify").json()
-    assert r["updated"] == 0 and r["paused_until"]
+    monkeypatch.setattr(spotify, "playlist_artists", slow_down)
+    assert client.post("/api/artists/sync_spotify").json()["paused_until"]
     client.post("/api/artists/sync_spotify")
-    assert len(calls) == 1          # paused: no second request until Spotify's wait is over
+    assert len(calls) == 1           # paused: no second request until Spotify's wait is over
+    from djcrate import api
+    assert api.picture_trickle.step() is False      # the picture trickle waits too
 
 
-def test_gentle_batches_stay_within_the_budget(monkeypatch):
+def test_playlist_artists_reads_pages_gently_within_a_budget(monkeypatch):
     from djcrate import spotify
     monkeypatch.setattr(spotify, "GENTLE_GAP_S", 0)
     calls = []
@@ -346,15 +331,52 @@ def test_gentle_batches_stay_within_the_budget(monkeypatch):
         def get(self, path, params=None, patient=True):
             assert patient is False
             calls.append(path)
-            return {"tracks": [{"id": i, "artists": []} for i in params["ids"].split(",")]}
-    out = spotify.track_artists(C(), [f"t{i}" for i in range(400)], max_requests=2)
-    assert len(calls) == 2 and len(out) == 100
+            n = len(calls)
+            return {"items": [{"track": {"id": f"t{n}-{i}", "type": "track", "name": "x", "artists": [{"name": "A", "id": "a"}]}} for i in range(100)],
+                    "next": f"https://api.spotify.com/v1/playlists/p/items?offset={n * 100}"}
+    out = spotify.playlist_artists(C(), "p", max_requests=3)
+    assert len(calls) == 3 and len(out) == 300 and out["t1-0"] == [{"name": "A", "id": "a", "url": None}]
 
 
-def test_artists_list_says_how_pictures_are_coming_along(client, lib):
+def test_picture_trickle_one_at_a_time(client, lib, monkeypatch):
+    from djcrate import api, spotify
     conn = lib.conn()
     spotify_song(conn, "s1", "A", ["Remble"], ["rem"])
+    spotify_song(conn, "s2", "B", ["Nobody Pic"], ["nop"])
+    fake_spotify(monkeypatch)
+    asked = []
+    monkeypatch.setattr(spotify, "artist_picture", lambda c, aid: asked.append(aid) or ("https://img/rem.jpg" if aid == "rem" else None))
+    assert api.picture_trickle.step() and api.picture_trickle.step()
+    assert api.picture_trickle.step() is False and asked == ["rem", "nop"]          # each artist asked once
+    pics = {a["name"]: a["image_url"] for a in client.get("/api/artists").json()["artists"]}
+    assert pics == {"Remble": "https://img/rem.jpg", "Nobody Pic": ""}
     p = client.get("/api/artists").json()["pictures"]
-    assert p == {"with_picture": 0, "on_spotify": 1, "waiting": 1, "paused_until": None, "connected": False}
-    db.set_setting(conn, "spotify_extras_until", str(__import__("time").time() + 600))
-    assert client.get("/api/artists").json()["pictures"]["paused_until"]
+    assert p["with_picture"] == 1 and p["waiting"] == 0
+
+
+def test_picture_trickle_stops_if_spotify_refuses_artists(client, lib, monkeypatch):
+    from djcrate import api, spotify
+    conn = lib.conn()
+    spotify_song(conn, "s1", "A", ["Remble"], ["rem"])
+    fake_spotify(monkeypatch)
+
+    def refuse(c, aid):
+        raise spotify.SpotifyError("http_403", "Forbidden", 403)
+    monkeypatch.setattr(spotify, "artist_picture", refuse)
+    assert api.picture_trickle.step() is False
+    assert client.get("/api/artists").json()["pictures"]["refused"] is True
+    monkeypatch.setattr(spotify, "artist_picture", lambda c, aid: pytest.fail("asked again after a refusal"))
+    assert api.picture_trickle.step() is False
+
+
+def test_find_on_spotify_brings_the_picture(client, lib, monkeypatch):
+    from djcrate import spotify
+    conn = lib.conn()
+    manual_song(conn, "B", "Lil Pete")
+    fake_spotify(monkeypatch)
+    monkeypatch.setattr(spotify, "search_artists", lambda c, q: [{"id": "pete", "name": "Lil Pete", "url": "u", "image_url": "https://img/p.jpg"}])
+    aid = client.get("/api/artists").json()["artists"][0]["id"]
+    found = client.get(f"/api/artists/{aid}/spotify_search").json()["results"]
+    r = client.post(f"/api/artists/{aid}/spotify", json=found[0]).json()["artist"]
+    assert r["on_spotify"] and r["image_url"] == "https://img/p.jpg"
+

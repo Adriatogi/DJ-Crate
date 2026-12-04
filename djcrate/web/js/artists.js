@@ -64,6 +64,17 @@ function showSelected() {
 
 // ---------------------------------------------------------------- the tab
 
+// While the tab is open and pictures are still coming in, refresh the list now and then.
+let picturesTimer = null;
+function watchPictures() {
+  clearInterval(picturesTimer);
+  picturesTimer = setInterval(() => {
+    const open = document.getElementById("view-artists")?.classList.contains("active");
+    if (!open || !state.data?.pictures?.waiting) { clearInterval(picturesTimer); picturesTimer = null; return; }
+    loadList();
+  }, 30000);
+}
+
 export async function showArtists() {
   const root = document.getElementById("view-artists");
   if (!root.querySelector(".artists-side")) {
@@ -71,6 +82,7 @@ export async function showArtists() {
   }
   await loadList();
   showSelected();
+  watchPictures();
   // A small, gentle round each visit (at most every 2 minutes): exact artists and pictures fill in over time.
   if (store.status?.spotify?.connected && !extrasBusy && Date.now() - extrasAt > 120000) {
     extrasBusy = true;
@@ -78,9 +90,7 @@ export async function showArtists() {
     // Songs imported before artists existed: get their exact artists from Spotify, then pictures.
     const fail = (e) => toast(`Couldn't get artist info from Spotify: ${e.message}`, { type: "error", timeout: 8000 });
     renderList();
-    post("/api/artists/sync_spotify").then((r) => { if (r.updated) loadList(); })
-      .then(() => post("/api/artists/pictures"))
-      .catch(fail).finally(() => { extrasBusy = false; loadList(); });
+    post("/api/artists/sync_spotify").catch(fail).finally(() => { extrasBusy = false; loadList(); });
   }
 }
 
@@ -139,8 +149,10 @@ function picturesLine(p) {
   let text;
   if (!p.connected) text = "Log in to Spotify (Settings) to get artist pictures.";
   else if (p.paused_until) text = `Pictures paused: Spotify asked DJ Crate to slow down. It tries again after ${new Date(p.paused_until * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
-  else if (extrasBusy) text = `Getting artist info from Spotify… ${p.with_picture} with pictures so far.`;
-  else if (p.waiting || state.data?.guessed_spotify) text = `${p.with_picture} artists have pictures. More come in each time you open Artists (a few at a time, so Spotify doesn't rate-limit you).`;
+  else if (p.refused) text = "Spotify doesn't give this app artist pictures, so they stay as initials.";
+  else if (extrasBusy) text = "Getting exact artists from your Spotify playlists…";
+  else if (p.waiting) text = `${p.with_picture} of ${p.with_picture + p.waiting} pictures so far. One comes in every ${p.every_s} seconds while DJ Crate is open, so Spotify doesn't rate-limit you.`;
+  else if (state.data?.guessed_spotify) text = "Some artists are still guessed from names. They're matched exactly each time you open Artists, a few playlists at a time.";
   else return null;
   return h("p", { class: "muted small side-pad", style: { margin: 0 } }, text);
 }

@@ -395,61 +395,38 @@ def my_playlists(client: Client) -> list[dict]:
     return out
 
 
-GENTLE_GAP_S = 1.0     # between background requests (artist info, pictures)
-SINGLE_MAX = 10        # if batch requests are refused: at most this many one-by-one requests per run
-
-
-def _gentle_batches(client: Client, path: str, key: str, ids: list[str], max_requests: int) -> list[dict]:
-    """Fetch /path?ids=… in batches of 50, at most `max_requests` requests, a second apart.
-    Never retries on "slow down" (raises with retry_after). Falls back to a few single requests
-    only if the batch endpoint is refused."""
-    items, used = [], 0
-    for i in range(0, len(ids), 50):
-        if used >= max_requests:
-            break
-        if used:
-            time.sleep(GENTLE_GAP_S)
-        chunk = ids[i:i + 50]
-        used += 1
-        try:
-            items += client.get(path, {"ids": ",".join(chunk)}, patient=False).get(key) or []
-        except SpotifyError as e:
-            if not _endpoint_refused(e):
-                raise
-            for one in chunk[:SINGLE_MAX]:
-                time.sleep(GENTLE_GAP_S)
-                items.append(_get_or_none(client, f"{path}/{one}"))
-            break
-    return [x for x in items if x]
-
-
-def artist_images(client: Client, ids: list[str], max_requests: int = 1) -> dict[str, str | None]:
-    """{spotify artist id: picture url, or None if Spotify has none}, gently (see _gentle_batches)."""
-    out = {}
-    for a in _gentle_batches(client, "/artists", "artists", ids, max_requests):
-        if a.get("id"):
-            imgs = a.get("images") or []
-            out[a["id"]] = imgs[len(imgs) // 2]["url"] if imgs else None   # the middle size (~300px)
-    return out
+GENTLE_GAP_S = 1.0     # between background requests (playlist pages for artist info)
 
 
 def _endpoint_refused(e: "SpotifyError") -> bool:
-    """The batch endpoint isn't available to this app (403/404/400), as opposed to offline/rate-limited."""
+    """Spotify refuses this request for the app (403/404/400), as opposed to offline/rate-limited."""
     return any(c in (e.code or "") for c in ("403", "404", "400", "forbidden", "not_found", "bad_request"))
 
 
-def _get_or_none(client: Client, path: str):
-    try:
-        return client.get(path, patient=False)
-    except SpotifyError as e:
-        if _endpoint_refused(e):
-            return None
-        raise
+def playlist_artists(client: Client, playlist_id: str, max_requests: int = 20) -> dict[str, list[dict]]:
+    """{spotify track id: its artists (with IDs)} for one playlist (or "liked"), read the same way an
+    import does: 100 songs per request. For background use: no retrying on "slow down" (raises with
+    retry_after), no import progress text, a second between pages."""
+    url = "/me/tracks" if playlist_id == "liked" else f"/playlists/{playlist_id}/items"
+    params, out, used = {"limit": PAGE}, {}, 0
+    while url and used < max_requests:
+        if used:
+            time.sleep(GENTLE_GAP_S)
+        data = client.get(url, params, patient=False)
+        used += 1
+        tracks, _ = _collect(data.get("items") or [])
+        for t in tracks:
+            if t.get("spotify_id"):
+                out[t["spotify_id"]] = t["artist_list"]
+        url, params = data.get("next"), None
+    return out
 
 
-def track_artists(client: Client, track_ids: list[str], max_requests: int = 2) -> dict[str, list[dict]]:
-    """{spotify track id: [{name, id, url}, ...]}: exactly who's on each song, gently."""
-    return {t["id"]: parse_track(t)["artist_list"] for t in _gentle_batches(client, "/tracks", "tracks", track_ids, max_requests) if t.get("id")}
+def artist_picture(client: Client, artist_id: str) -> str | None:
+    """One artist's picture (middle size), or None if Spotify has none. For the background trickle."""
+    a = client.get(f"/artists/{artist_id}", patient=False)
+    imgs = a.get("images") or []
+    return imgs[len(imgs) // 2]["url"] if imgs else None
 
 
 def search_artists(client: Client, q: str) -> list[dict]:
