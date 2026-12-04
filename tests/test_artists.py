@@ -152,19 +152,23 @@ def test_artist_and_scene_views_of_the_song_list(client, lib):
     assert [a["name"] for a in client.get(f"/api/artists?scene={sid}").json()["artists"]] == ["Remble", "SOB X RBE"]
 
 
-def test_scene_goes_to_rekordbox_when_chosen(client, lib, make_mp3):
+def test_artists_and_scenes_go_to_rekordbox_automatically(client, lib, make_mp3):
     conn = lib.conn()
-    t = spotify_song(conn, "s1", "Song", ["Remble"])
+    t = spotify_song(conn, "s1", "Song", ["Remble", "1stplas"])
+    spotify_song(conn, "s2", "Not downloaded", ["Nobody"])
     make_mp3(lib.library / "Song - Remble.mp3")
     conn.execute("UPDATE tracks SET file_rel_path = 'Song - Remble.mp3', download_status = 'done' WHERE id = ?", (t,))
-    rid = client.get("/api/artists").json()["artists"][0]["id"]
+    ids = {a["name"]: a["id"] for a in client.get("/api/artists").json()["artists"]}
     sid = client.post("/api/scenes", json={"name": "Bay Area"}).json()["id"]
-    client.post(f"/api/scenes/{sid}/artists", json={"artist_id": rid})
-    assert b'Name="Scenes"' not in rekordbox.build_export(lib, conn)[0]
-    client.patch(f"/api/scenes/{sid}", json={"rekordbox": True})
+    client.post(f"/api/scenes/{sid}/artists", json={"artist_id": ids["Remble"]})
+    client.post("/api/scenes", json={"name": "Empty Scene"})
     xml = rekordbox.build_export(lib, conn)[0]
-    assert b'Name="Scenes"' in xml and b'Name="Bay Area"' in xml
-
+    for name in (b'Name="Artists"', b'Name="Remble"', b'Name="1stplas"', b'Name="Scenes"', b'Name="Bay Area"'):
+        assert name in xml, name
+    assert b'Name="Nobody"' not in xml and b'Name="Empty Scene"' not in xml   # nothing downloaded: left out
+    import xml.etree.ElementTree as ET
+    top = ET.fromstring(xml).find("PLAYLISTS/NODE/NODE")
+    assert top.get("Name") == "DJ Crate" and top.get("Count") == str(len(list(top)))
 
 def test_library_export_layout(lib, make_mp3, tmp_path):
     conn = lib.conn()

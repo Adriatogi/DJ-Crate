@@ -99,7 +99,8 @@
 <ul>
   <li><b>Where artists come from:</b> songs imported from Spotify are linked by Spotify's own artist IDs, so they're exact. Songs you added yourself (Add track, Import folder, edits) are linked by name: a name that matches one artist links; one that matches several, or that looks like several artists ("A &amp; B", "A x B"), waits in <b>No Artist</b> in the sidebar, where <b>Link artists…</b> lets you pick. An edit's <b>Made by</b> counts as an artist too.</li>
   <li><b>Songs from before artists existed</b> were worked out from their names. <b>↻ Re-sync</b> your Spotify crates to link them exactly (names with commas, like "Tyler, The Creator", come out right then).</li>
-  <li><b>Scenes</b> group artists, e.g. Bay Area or Houston. An artist can be in several. Open a scene to see all its artists' songs, and use <b>⋯ → Send to Rekordbox as a playlist</b> to get it in Rekordbox (under DJ Crate → Scenes).</li>
+  <li><b>Scenes</b> group artists, e.g. Bay Area or Houston. An artist can be in several. Open a scene to see all its artists' songs.</li>
+  <li><b>In Rekordbox</b> (with Settings → Rekordbox → Send… on), every artist and every scene is a playlist too, under <b>DJ Crate → Artists</b> and <b>DJ Crate → Scenes</b>.</li>
   <li><b>Rename</b> and <b>Merge</b> (the same artist under two names) only change DJ Crate. The songs' own artist text and their tags stay the same.</li>
   <li><b>Find on Spotify</b> connects an artist you added yourself to Spotify, which brings their picture.</li>
   <li><b>Export library as folders…</b> (Artists tab or Settings → Library) copies everything into <code>Crates/</code>, <code>Artists/</code> and <code>Scenes/</code> folders. Real copies; exporting again into the same folder skips what's already there.</li>
@@ -138,14 +139,14 @@
 <h3 id="faq-match">Why do fewer songs match than I have in Rekordbox?</h3>
 <p>Songs are matched by file path. Only songs whose MP3 is in your DJ Crate library folder match, so songs Rekordbox has from other folders or drives don't count. If the number looks far too low, the XML is probably old: export it again.</p>
 
-<h3 id="faq-playlists">How do my crates and sets get into Rekordbox?</h3>
-<p>Turn on <b>Send my crates &amp; sets to Rekordbox</b> in <a href="#" data-tab="settings">Settings → Rekordbox</a>. DJ Crate then keeps <code>DJ Crate for Rekordbox.xml</code> in your library folder up to date by itself. One-time setup in Rekordbox:</p>
+<h3 id="faq-playlists">How do my crates, sets, artists and scenes get into Rekordbox?</h3>
+<p>Turn on <b>Send my crates, sets, artists &amp; scenes to Rekordbox</b> in <a href="#" data-tab="settings">Settings → Rekordbox</a>. DJ Crate then keeps <code>DJ Crate for Rekordbox.xml</code> in your library folder up to date by itself. One-time setup in Rekordbox:</p>
 <ol>
   <li>Preferences → Advanced → Database → rekordbox xml → Imported Library: choose that file.</li>
   <li>Preferences → View → Layout: tick “rekordbox xml” so it shows in the sidebar.</li>
-  <li>In that section, right-click a playlist → <b>Import Playlist</b>. Do it again after changing a crate.</li>
+  <li>In that section, right-click a <b>folder</b> (e.g. <b>DJ Crate</b>, or just <b>Artists</b>) → <b>Import Playlist</b> to import everything inside it at once, instead of one playlist at a time. Do it again after changes. You can also play songs straight from the rekordbox xml section without importing.</li>
 </ol>
-<p>Crates become playlists and sets become playlists in main-path order. Only playlists are sent: never BPM, key, grids, cues, notes or tags, so nothing in Rekordbox can be overwritten. Songs are matched by file path, so there are no duplicates.</p>
+<p>Crates become playlists, sets become playlists in main-path order, and every artist and scene gets a playlist of its downloaded songs (under DJ Crate → Artists and DJ Crate → Scenes). Only playlists are sent: never BPM, key, grids, cues, notes or tags, so nothing in Rekordbox can be overwritten. Songs are matched by file path, so there are no duplicates.</p>
 
 <h3 id="faq-spotify">Spotify setup says "Invalid redirect URI" or "not on the user list"</h3>
 <ul>

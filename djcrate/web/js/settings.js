@@ -356,9 +356,9 @@ function rekordboxCard(card, rb) {
     ...inLine,
     h("p", {}, rb.mytags ? `● My Tags on ${rb.mytags} song${rb.mytags === 1 ? "" : "s"} (read-only).`
       : ["My Tags: turn on Rekordbox's setting that adds My Tags to Comments, then export again. ", faq("faq-mytags", "How?")]),
-    h("h4", {}, "To Rekordbox: crates & sets"),
-    h("label", { class: "row gap", style: { cursor: "pointer" } }, toggle, "Send my crates & sets to Rekordbox"),
-    h("p", { class: "muted small" }, "DJ Crate keeps ", h("code", {}, "DJ Crate for Rekordbox.xml"), " in your library folder up to date by itself. Only playlists are sent, never BPM, key, grids, cues or tags. ",
+    h("h4", {}, "To Rekordbox: crates, sets, artists & scenes"),
+    h("label", { class: "row gap", style: { cursor: "pointer" } }, toggle, "Send my crates, sets, artists & scenes to Rekordbox"),
+    h("p", { class: "muted small" }, "DJ Crate keeps ", h("code", {}, "DJ Crate for Rekordbox.xml"), " in your library folder up to date by itself: a playlist for every crate, set, artist and scene. In Rekordbox, right-click a folder under rekordbox xml → Import Playlist to import it all at once. Only playlists are sent, never BPM, key, grids, cues or tags. ",
       faq("faq-playlists", "One-time setup in Rekordbox")),
     outStatus ? h("p", {}, outStatus) : null,
     ex.on ? h("div", { class: "line" },

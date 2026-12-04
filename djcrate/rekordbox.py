@@ -262,17 +262,30 @@ def build_export(st, conn) -> tuple[bytes, dict]:
         n_sets += 1
     sets.set("Count", str(n_sets))
 
-    # Scenes you chose to send (Artists tab → scene → Send to Rekordbox): one playlist each.
+    # Every artist and every scene, automatically (Artists tab): one playlist each, with that artist's or
+    # scene's downloaded songs. Artists or scenes with nothing downloaded yet are left out.
+    from . import artists
+    artist_node = ET.Element("NODE", Type="0", Name="Artists")
+    n_artists = 0
+    for a in conn.execute("SELECT id, name FROM artists ORDER BY name COLLATE NOCASE").fetchall():
+        songs = [t for t in artists.track_ids(conn, a["id"]) if t in ids]
+        if songs:
+            artist_node.append(_playlist(a["name"], songs))
+            counts["playlists"] += 1
+            n_artists += 1
+    artist_node.set("Count", str(n_artists))
+
     scenes = ET.Element("NODE", Type="0", Name="Scenes")
     n_scenes = 0
-    for sc in conn.execute("SELECT id, name FROM scenes WHERE rekordbox = 1 ORDER BY position, name COLLATE NOCASE").fetchall():
-        from . import artists
-        scenes.append(_playlist(sc["name"], [t for t in artists.scene_track_ids(conn, sc["id"]) if t in ids]))
-        counts["playlists"] += 1
-        n_scenes += 1
+    for sc in conn.execute("SELECT id, name FROM scenes ORDER BY position, name COLLATE NOCASE").fetchall():
+        songs = [t for t in artists.scene_track_ids(conn, sc["id"]) if t in ids]
+        if songs:
+            scenes.append(_playlist(sc["name"], songs))
+            counts["playlists"] += 1
+            n_scenes += 1
     scenes.set("Count", str(n_scenes))
 
-    parts = [crates, sets] + ([scenes] if n_scenes else [])
+    parts = [crates, sets] + ([artist_node] if n_artists else []) + ([scenes] if n_scenes else [])
     top = ET.Element("NODE", Type="0", Name="DJ Crate", Count=str(len(parts)))
     top.extend(parts)
     playlists = ET.SubElement(root, "PLAYLISTS")

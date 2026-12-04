@@ -42,7 +42,7 @@ DJ Crate gets the music and tracks your prep; Rekordbox analyses, sets cues and 
 
 - **New downloads:** drag the library folder (or new files) into Rekordbox's Collection. After editing a song's title or artists in DJ Crate, right-click it in Rekordbox → **Reload Tag**.
 - **BPM, key and My Tags in:** in Rekordbox, File → **Export Collection in xml format**, then pick that file in **Settings → Rekordbox**. Export again over the same file after changes. My Tags are read-only and need Rekordbox's setting that adds My Tags to Comments.
-- **Crates and sets out:** turn on **Settings → Rekordbox → Send crates & sets**. Only playlists are sent, never BPM, key, grids, cues or tags.
+- **Crates, sets, artists and scenes out:** turn on **Settings → Rekordbox → Send…**. In Rekordbox, right-click a folder under **rekordbox xml** → **Import Playlist** to import it all at once. Only playlists are sent, never BPM, key, grids, cues or tags.
 - **Don't rename or move MP3s in Finder.** If a file goes missing, use **Relocate…** or **⋯ → Auto Relocate**.
 
 The Docs tab has an FAQ with the step-by-step Rekordbox setup.

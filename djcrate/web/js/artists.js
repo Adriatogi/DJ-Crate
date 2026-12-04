@@ -166,7 +166,6 @@ async function newScene() {
 function sceneMenu(anchor, s) {
   menu(anchor, [
     { label: "Show its songs", fn: () => openScene(s) },
-    { label: s.rekordbox ? "✓ Sent to Rekordbox as a playlist" : "Send to Rekordbox as a playlist", fn: () => toggleRekordbox(s) },
     { label: "Rename…", fn: async () => {
       const name = await promptDialog("Rename scene", { value: s.name, ok: "Rename" });
       if (name) { try { await patch(`/api/scenes/${s.id}`, { name }); loadList(); renderArtistHead(); } catch (e) { errorToast(e); } }
@@ -183,16 +182,6 @@ function sceneMenu(anchor, s) {
       } catch (e) { errorToast(e); }
     } },
   ]);
-}
-
-async function toggleRekordbox(s) {
-  try {
-    await patch(`/api/scenes/${s.id}`, { rekordbox: !s.rekordbox });
-    toast(s.rekordbox ? `“${s.name}” won't be sent to Rekordbox anymore.`
-      : `“${s.name}” goes to Rekordbox as a playlist (DJ Crate → Scenes), with Settings → Rekordbox → Send crates & sets on.`, { timeout: 7000 });
-    loadList();
-    renderArtistHead();
-  } catch (e) { errorToast(e); }
 }
 
 const setMember = (sceneId, artistId, member) => post(`/api/scenes/${sceneId}/artists`, { artist_id: artistId, member }).catch(errorToast);
@@ -255,7 +244,7 @@ export async function renderArtistHead() {
       emit("view-name", s.name);
       el.replaceChildren(h("div", { class: "artist-head" },
         h("div", { class: "grow" },
-          h("div", { class: "muted small" }, `Scene · ${d.artists.length} artist${d.artists.length === 1 ? "" : "s"}`, s.rekordbox ? " · sent to Rekordbox" : ""),
+          h("div", { class: "muted small" }, `Scene · ${d.artists.length} artist${d.artists.length === 1 ? "" : "s"}`),
           h("div", { class: "row gap wrap", style: { marginTop: "4px" } }, d.artists.map((a) => h("button", { class: "chip", onclick: () => openArtist(a) }, a.name)))),
         h("div", { class: "row gap" }, h("button", { class: "btn small", onclick: (e) => sceneMenu(e.currentTarget, s) }, "⋯"))));
     }
