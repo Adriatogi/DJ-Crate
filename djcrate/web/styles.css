@@ -577,3 +577,16 @@ body.no-mytags .c-mytags, body.no-mytags .mytags-only { display: none; }
 .onboarding .ob-sub { margin: 2px 0 2px; padding-left: 16px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; }
 .onboarding .ob-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .update-steps ol { margin: 6px 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+
+/* Quality tag (MP3 192 / MP3 320 / AIFF / WAV) and the Edits review */
+.q-tag {
+  display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10px; line-height: 16px;
+  letter-spacing: 0.03em; color: var(--muted); border: 1px solid var(--line-2); background: none; font-family: inherit; vertical-align: 1px;
+}
+.q-tag.lossless { color: var(--accent-2); border-color: var(--accent); cursor: pointer; }
+.q-tag.lossless:hover { background: var(--accent-tint); }
+.q-tag.big { margin-left: 0; font-size: 11px; }
+.edits-review { display: flex; flex-direction: column; gap: 12px; }
+.edit-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-3); }
+.edit-item .edit-fields { display: grid; grid-template-columns: 2fr 1.4fr 1fr 1.4fr; gap: 6px; }
+.edit-item .edit-fields input, .edit-item .edit-fields select { width: 100%; }

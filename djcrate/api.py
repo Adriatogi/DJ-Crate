@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, autofill, backup, cleancheck, config, cookies, trash, cutting, db, genius, libraries, library, rekordbox, setboard, spotify, tags, tools, updates, yt_search, ytmusic
+from . import __version__, autofill, backup, cleancheck, config, cookies, edits, trash, cutting, db, genius, libraries, library, rekordbox, setboard, spotify, tags, tools, updates, yt_search, ytmusic
 from .config import DEFAULT_LIBRARY, LOG_DIR, get_port, update_config
 from .downloader import DownloadManager, valid_link
 from .errors import AppError
@@ -31,6 +31,7 @@ downloads = DownloadManager(state)
 search_ahead = yt_search.Prefetcher(state)
 clean_checker = cleancheck.Checker(state)
 auto_filler = autofill.AutoFiller(state, on_fill=lambda: clean_checker.wake())
+edits_watcher = edits.EditsWatcher(state)
 hooks: dict[str, Any] = {"focus": None}
 
 # Routes that must keep working in read-only mode / without a library.
@@ -139,6 +140,8 @@ def status():
             out["rekordbox"] = rekordbox.status(conn)
             out["clean"] = cleancheck.status(conn, clean_checker)
             out["autofill"] = auto_filler.status()
+            out["edits"] = edits_watcher.counts()
+            out["export"] = dict(_export_job)
             out["onboarding"] = _onboarding(conn)
             for row in conn.execute("SELECT status, count(*) n FROM jobs WHERE status IN ('queued','running','failed','interrupted') GROUP BY status"):
                 out["queue"][row["status"]] = row["n"]
@@ -569,8 +572,9 @@ def list_tracks(view: str = "smart:all", q: str = "", mytag: str = "", conn=Depe
     params_search: list = []
     if q.strip():
         like = f"%{q.strip()}%"
-        search = " AND (t.title LIKE ? OR t.artists LIKE ? OR t.album LIKE ? OR t.notes LIKE ? OR t.rekordbox_mytags LIKE ?)"
-        params_search = [like] * 5
+        search = (" AND (t.title LIKE ? OR t.artists LIKE ? OR t.album LIKE ? OR t.notes LIKE ? OR t.rekordbox_mytags LIKE ? "
+                  "OR t.remixer LIKE ?)")
+        params_search = [like] * 6
     if mytag.strip():  # exactly this Rekordbox My Tag (any case)
         search += (" AND t.rekordbox_mytags IS NOT NULL AND EXISTS "
                    "(SELECT 1 FROM json_each(t.rekordbox_mytags) WHERE lower(json_each.value) = lower(?))")
@@ -637,9 +641,10 @@ class TrackPatch(BaseModel):
     release_date: str | None = None
     notes: str | None = None
     source_url: str | None = None
+    remixer: str | None = None      # who made an edit/remix ("" clears it)
 
 
-TAG_FIELDS = ("title", "artists", "album", "release_date")
+TAG_FIELDS = ("title", "artists", "album", "release_date", "remixer")
 
 
 @app.patch("/api/tracks/{track_id}")
@@ -648,6 +653,8 @@ def update_track(track_id: int, body: TrackPatch, conn=Depends(get_conn)):
     if not track:
         raise AppError("not_found", "That song doesn't exist anymore.", 404)
     changes = body.model_dump(exclude_none=True)
+    if "remixer" in changes:
+        changes["remixer"] = changes["remixer"].strip() or None
     warnings = []
     if "title" in changes and not changes["title"].strip():
         raise AppError("bad_title", "A song needs a title.")
@@ -686,8 +693,13 @@ def _write_file_tags(conn, track: dict, fetch_cover: bool) -> str | None:
         return None
     try:
         cover, mime = downloads._cover(track.get("cover_url")) if fetch_cover else (None, "image/jpeg")
+        # An edit whose file is current: our own tag write isn't a re-bounce. If it was re-bounced and
+        # not reviewed yet, leave it flagged so the new length/format still get picked up.
+        was_current = bool(track.get("file_signature")) and edits.signature(p) == track["file_signature"]
         tags.write_tags(p, track, cover, mime)
         conn.execute("UPDATE tracks SET tag_error = NULL WHERE id = ?", (track["id"],))
+        if was_current:
+            conn.execute("UPDATE tracks SET file_signature = ? WHERE id = ?", (edits.signature(p), track["id"]))
         return None
     except Exception as e:
         log.exception("Tag write failed for track %s", track["id"])
@@ -877,7 +889,7 @@ def track_audio(track_id: int, conn=Depends(get_conn)):
     if not p or not p.is_file():
         raise AppError("missing_file", "The audio file is missing — Relocate it.", 404)
     # Re-downloads (e.g. a version swap) replace the file at the same path, so never let the player reuse a cached copy.
-    return FileResponse(p, media_type="audio/mpeg", headers={"Cache-Control": "no-cache"})
+    return FileResponse(p, media_type=tags.MEDIA_TYPES.get(tags.kind_of(p) or "mp3", "audio/mpeg"), headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/tracks/{track_id}/yt_search")
@@ -1521,6 +1533,104 @@ def get_settings(conn=Depends(get_conn)):
     }
 
 
+# ---------------------------------------------------------------- formats, export to folder, edits
+
+class ConvertBody(BaseModel):
+    to: str              # "mp3" (320 kbps, lossy) or "aiff" (from WAV, lossless)
+    keep_original: bool = True
+
+
+@app.post("/api/tracks/{track_id}/convert")
+def convert_track(track_id: int, body: ConvertBody, conn=Depends(get_conn)):
+    out = library.convert(state, conn, track_id, body.to, body.keep_original)   # its own short transaction
+    t = out["track"]
+    out["in_rekordbox"] = bool(t.get("bpm") or t.get("musical_key") or t.get("mytags"))   # it came back in your Rekordbox XML
+    return out
+
+
+_export_job: dict = {"running": False}
+
+
+class ExportFolderBody(BaseModel):
+    crate_id: int
+    dest: str
+
+
+@app.post("/api/export_folder")
+def export_folder(body: ExportFolderBody, conn=Depends(get_conn)):
+    """Copy a crate's (or folder's) songs into a normal folder, e.g. for Logic or a friend."""
+    if _export_job.get("running"):
+        raise AppError("busy", "An export is already running.")
+    dest = Path(body.dest).expanduser()
+    if not dest.is_dir():
+        raise AppError("not_found", "Pick a folder to export into.")
+    plan = library.export_plan(state, conn, body.crate_id)
+    if not plan:
+        raise AppError("empty", "Nothing downloaded in this crate yet.")
+    _export_job.clear()
+    _export_job.update(running=True, done=0, total=len(plan), result=None, error=None)
+
+    def run():
+        try:
+            res = library.export_folder(plan, dest, lambda i, n: _export_job.update(done=i, total=n))
+            _export_job.update(result=res)
+        except Exception as e:
+            log.exception("Export to folder failed")
+            _export_job.update(error=str(e))
+        finally:
+            _export_job["running"] = False
+
+    import threading
+    threading.Thread(target=run, name="export-folder", daemon=True).start()
+    return dict(_export_job)
+
+
+@app.get("/api/edits")
+def list_edits():
+    out = edits_watcher.scan()
+    return {**out, "folder": str(edits.folder(state))}
+
+
+class EditAddBody(BaseModel):
+    file: str
+    title: str
+    artists: str = ""
+    album: str = ""
+    remixer: str = ""
+    crate_id: int | None = None
+
+
+@app.post("/api/edits/add")
+def add_edit(body: EditAddBody, conn=Depends(get_conn)):
+    return {"track": edits_watcher.add(conn, body.file, body.title, body.artists, body.album, body.remixer, body.crate_id)}
+
+
+class EditFileBody(BaseModel):
+    file: str | None = None
+    track_id: int | None = None
+    retag: bool = True
+
+
+@app.post("/api/edits/refresh")
+def refresh_edit(body: EditFileBody, conn=Depends(get_conn)):
+    """retag: write the song's tags into the re-bounced file (Update), or just accept it as is (Keep as is)."""
+    return {"track": edits_watcher.refresh(conn, body.track_id, retag=body.retag)}
+
+
+@app.post("/api/edits/ignore")
+def ignore_edit(body: EditFileBody, conn=Depends(get_conn)):
+    edits_watcher.ignore(conn, body.file)
+    return {"ok": True}
+
+
+@app.post("/api/edits/open")
+def open_edits_folder():
+    d = edits.folder(state)
+    d.mkdir(exist_ok=True)
+    tools.reveal(d)
+    return {"folder": str(d)}
+
+
 @app.post("/api/cookies/test")
 def test_cookies(conn=Depends(get_conn)):
     """Read the chosen browser's YouTube cookies now (macOS may ask for Keychain access) and say how it went."""
@@ -1658,7 +1768,7 @@ def backup_now():
 
 class RevealBody(BaseModel):
     track_id: int | None = None
-    target: str | None = None  # "library" | "logs"
+    target: str | None = None  # "library" | "logs" | "export" (the last Export as folder)
 
 
 class PickBody(BaseModel):
@@ -1689,6 +1799,8 @@ def reveal(body: RevealBody):
         tools.reveal(LOG_DIR)
     elif body.target == "library" and state.library_reachable():
         tools.reveal(state.library)
+    elif body.target == "export" and (_export_job.get("result") or {}).get("folder"):
+        tools.reveal(Path(_export_job["result"]["folder"]))
     return {"ok": True}
 
 

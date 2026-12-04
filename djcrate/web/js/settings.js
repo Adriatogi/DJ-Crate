@@ -196,7 +196,7 @@ export async function showSettings() {
     h("p", { class: "muted small" }, "When you open Find on a song, DJ Crate quietly searches the next few songs too, so theirs open instantly. More than 10 gets you rate-limited by YouTube."),
     h("div", { class: "line" }, "Use cookies from browser: ", browser, profile, testBtn),
     cookieResult,
-    h("p", { class: "muted small" }, "Only needed for age-restricted videos or “confirm you're not a bot” errors. Uses your logged-in YouTube session from that browser: DJ Crate reads only its YouTube and Google cookies, every few hours, and keeps them on this Mac."),
+    h("p", { class: "muted small" }, "Only needed for age-restricted videos or “confirm you're not a bot” errors. Uses your logged-in YouTube session from that browser: DJ Crate reads only its YouTube, Google and SoundCloud cookies, every few hours, and keeps them on this Mac. With SoundCloud Go+, DJ Crate downloads from its better-quality source (still saved as MP3 192)."),
     h("p", { class: "muted small" }, "Files are saved as “Title - Artist.mp3” (MP3, constant 192 kbps — steady cue points on CDJs) in the library folder."));
 
   // ---- Backups

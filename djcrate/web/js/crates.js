@@ -1,5 +1,6 @@
 // Crates tab controller: which view is selected, toolbar, loading data.
 
+import { editsToolbar, openEditsFolder, openEditsReview } from "./edits.js";
 import { swapOwed, swapVersion } from "./cleanver.js";
 import { get, post } from "./api.js";
 import { autoRelocate, initImporters } from "./importers.js";
@@ -170,6 +171,7 @@ function renderToolbar() {
   swapAll.textContent = `Swap all to explicit (${flagged.length})`;
   const toDownload = ts.filter((t) => (t.source_url && ["none", "error"].includes(t.download_status)) || swapOwed(t)).length;
   renderAutofill();
+  editsToolbar();
   const inTrash = store.view === "smart:trash";
   const empty = document.getElementById("btn-empty-trash");
   empty.hidden = !inTrash || !ts.length;
@@ -307,6 +309,8 @@ export function initCrates() {
   on("filter-mytag", setMytag);
   renderMytagButton();
   // Empty Trash works on everything in the Trash, so clear the search first to show them all.
+  document.getElementById("btn-edits-folder").onclick = openEditsFolder;
+  document.getElementById("btn-edits-review").onclick = openEditsReview;
   document.getElementById("btn-empty-trash").onclick = async () => {
     const search = document.getElementById("search");
     if (search.value || store.mytag) { search.value = ""; store.mytag = null; renderMytagButton(); await refreshTracks(); }

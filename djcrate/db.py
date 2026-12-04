@@ -403,6 +403,14 @@ MIGRATIONS.append(  # v18: links filled by Auto-fill are marked until you downlo
     "ALTER TABLE tracks ADD COLUMN link_auto INTEGER NOT NULL DEFAULT 0"
 )
 
+MIGRATIONS.append(  # v19: AIFF/WAV and edits from Logic etc.: each file's format/quality, who made an edit,
+    # and (for files in the Edits folder) size+modified time, to notice when an edit is bounced again
+    """ALTER TABLE tracks ADD COLUMN audio_format TEXT;
+    ALTER TABLE tracks ADD COLUMN remixer TEXT;
+    ALTER TABLE tracks ADD COLUMN is_edit INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE tracks ADD COLUMN file_signature TEXT"""
+)
+
 
 def _columns(conn, table: str) -> set[str]:
     return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
@@ -444,6 +452,7 @@ SMART_CRATES: dict[str, tuple[str, str]] = {
     "needs_link": ("Needs Link", "(coalesce(t.source_url, '') = '' AND t.download_status NOT IN ('done', 'missing'))"),
     "to_download": ("Ready to Download", f"((coalesce(t.source_url, '') <> '' AND t.download_status IN ('none', 'error')) OR {FAILED_SWAP_SQL})"),
     "downloaded": ("Downloaded", "t.download_status = 'done'"),
+    "edits": ("Edits", "t.is_edit = 1"),
     "check_version": ("Check Version", CHECK_VERSION_SQL),
     "clean_versions": ("Clean Versions", CLEAN_SQL),
     # Songs left loose, e.g. their crate was deleted before the Trash existed: review them, then trash or keep.
@@ -569,7 +578,7 @@ def find_existing_track(conn, *, spotify_id=None, isrc=None, title="", artists="
 TRACK_FIELDS = (
     "spotify_id", "isrc", "title", "artists", "album", "release_date", "duration_ms",
     "cover_url", "spotify_url", "source_url", "file_rel_path", "file_duration_ms",
-    "download_status", "is_manual",
+    "download_status", "is_manual", "audio_format", "remixer", "is_edit", "file_signature",
 )
 
 
@@ -609,7 +618,7 @@ def upsert_track(conn, meta: dict) -> tuple[int, bool]:
 
 def track_to_dict(row) -> dict:
     d = dict(row)
-    for flag in ("is_manual",):
+    for flag in ("is_manual", "is_edit"):
         d[flag] = bool(d.get(flag))
     d["check_version"] = bool(
         d["download_status"] == "done" and d["duration_ms"] and d["file_duration_ms"]

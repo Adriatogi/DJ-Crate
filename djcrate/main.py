@@ -20,7 +20,7 @@ import httpx
 import uvicorn
 
 from . import APP_NAME, __version__, backup, config, libraries, library, rekordbox, updates
-from .api import app, auto_filler, clean_checker, downloads, hooks, search_ahead
+from .api import app, auto_filler, clean_checker, downloads, edits_watcher, hooks, search_ahead
 from .config import get_port, setup_logging
 from .state import state
 
@@ -73,6 +73,8 @@ def on_library_opened():
         rekordbox.check_once(state)
     except Exception:
         log.exception("Rekordbox check failed")
+    # Libraries from before AIFF/WAV support: note each file's format (reads headers only).
+    threading.Thread(target=lambda: library.fill_formats(state), name="formats", daemon=True).start()
     downloads.wake()
 
 
@@ -95,7 +97,7 @@ class JsApi:
 
     def pick_file(self, kind="mp3"):
         import webview
-        types = {"mp3": ("MP3 files (*.mp3)",), "zip": ("DJ Crate export (*.zip)",), "xml": ("Rekordbox XML (*.xml)",)}.get(kind, ())
+        types = {"mp3": ("MP3 files (*.mp3)",), "audio": ("Audio files (*.mp3;*.aiff;*.aif;*.wav)",), "zip": ("DJ Crate export (*.zip)",), "xml": ("Rekordbox XML (*.xml)",)}.get(kind, ())
         return self._dialog(webview.FileDialog.OPEN, types)
 
     def restart(self):
@@ -200,6 +202,7 @@ def main():
     search_ahead.start()
     clean_checker.start()
     auto_filler.start()
+    edits_watcher.start()
     updates.start()
     threading.Thread(target=backup_loop, name="backups", daemon=True).start()
     threading.Thread(target=rekordbox.watch_loop, name="rekordbox", daemon=True).start()
