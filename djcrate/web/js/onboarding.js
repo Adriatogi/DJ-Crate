@@ -7,7 +7,7 @@ import { post } from "./api.js";
 import { openDocsAt } from "./docs.js";
 import { openEditsFolder } from "./edits.js";
 import { emit } from "./store.js";
-import { errorToast, h, modal } from "./ui.js";
+import { errorToast, fill, h, modal } from "./ui.js";
 
 let lastKey = "";
 let asking = false;   // the "want a walkthrough?" popup is open
@@ -114,7 +114,7 @@ export function renderOnboarding(s) {
   const hide = async () => {
     try { await post("/api/onboarding", { dismissed: true }); el.remove(); lastKey = ""; emit("poll"); } catch (e) { errorToast(e); }
   };
-  el.replaceChildren(
+  fill(el,   // fill() skips empty slots instead of writing "null"
     h("div", { class: "ob-head" },
       h("b", {}, allDone ? "You're set up" : "Getting started"),
       h("span", { class: "muted small" }, `${list.filter((x) => x.done).length} of ${list.length}`),

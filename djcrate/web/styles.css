@@ -630,3 +630,7 @@ button.nav-item { width: 100%; background: none; border: 0; color: inherit; font
 .min-songs { width: 58px; }
 .artist-item.dim { opacity: 0.6; }
 .hidden-toggle { width: 100%; background: none; border: 0; cursor: pointer; font: inherit; }
+.artists-side .side-title .icon-btn { text-transform: none; }
+.scene-item .more { visibility: hidden; }
+.scene-item:hover .more, .scene-item.active .more { visibility: visible; }
+#main-pane.scene-drop { outline: 2px dashed var(--accent); outline-offset: -4px; background: var(--accent-drop); }

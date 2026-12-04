@@ -6,7 +6,8 @@ import { del, get, native, patch, post, put } from "./api.js";
 import { emit, store } from "./store.js";
 import { confirmDialog, debounce, errorToast, fill, h, menu, modal, promptDialog, toast } from "./ui.js";
 
-const state = { q: "", sort: "name", scene: null, data: null, selected: null, showHidden: false };
+const state = { q: "", sort: "name", data: null, selected: null, showHidden: false };
+const ARTIST_DRAG = "application/x-djcrate-artist";
 let extrasBusy = false;
 let extrasAt = 0;
 store.viewNames = store.viewNames || {};
@@ -46,6 +47,39 @@ export function openScene(s) {
   renderList();
 }
 
+// With a scene open on the right, its song list is a drop target too: drop an artist there to add them.
+let paneDropReady = false;
+function readyPaneDrop() {
+  if (paneDropReady) return;
+  const pane = document.getElementById("main-pane");
+  if (!pane) return;
+  paneDropReady = true;
+  const sceneOpen = () => document.getElementById("view-artists")?.classList.contains("active") && store.view.startsWith("scene:");
+  pane.addEventListener("dragover", (e) => {
+    if (!sceneOpen() || !e.dataTransfer.types.includes(ARTIST_DRAG)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    pane.classList.add("scene-drop");
+  });
+  pane.addEventListener("dragleave", (e) => { if (!pane.contains(e.relatedTarget)) pane.classList.remove("scene-drop"); });
+  pane.addEventListener("drop", async (e) => {
+    pane.classList.remove("scene-drop");
+    if (!sceneOpen()) return;
+    const id = Number(e.dataTransfer.getData(ARTIST_DRAG));
+    if (!id) return;
+    e.preventDefault();
+    const sceneId = Number(store.view.split(":")[1]);
+    const scene = state.data?.scenes.find((x) => x.id === sceneId);
+    const a = state.data?.artists.find((x) => x.id === id);
+    if (a?.scenes.some((x) => x.id === sceneId)) { toast(`${a.name} is already in ${scene?.name || "this scene"}.`); return; }
+    await setMember(sceneId, id, true);
+    toast(`Added ${a?.name || "the artist"} to ${scene?.name || "the scene"}.`, { type: "success" });
+    await loadList();
+    renderArtistHead();
+    emit("refresh-tracks");
+  });
+}
+
 function showSelected() {
   const slot = document.getElementById("artists-main");
   if (!slot) return;
@@ -59,6 +93,7 @@ function showSelected() {
   // (then it can't be found by id anymore) when switching from one artist to another.
   slot.querySelector(":scope > .empty")?.remove();
   mountSongPane(slot);
+  readyPaneDrop();
   emit("select-view", state.selected);
 }
 
@@ -97,7 +132,6 @@ export async function showArtists() {
 async function loadList() {
   try {
     const p = new URLSearchParams({ q: state.q, sort: state.sort });
-    if (state.scene) p.set("scene", state.scene);
     state.data = await get(`/api/artists?${p}`);
   } catch (e) { errorToast(e); return; }
   renderList();
@@ -117,20 +151,54 @@ function renderList() {
     h("option", { value: "songs", selected: state.sort === "songs" }, "Most songs"));
   sort.addEventListener("change", () => { state.sort = sort.value; loadList(); });
 
-  const scenes = h("div", { class: "scene-strip" },
-    h("button", { class: `chip${state.scene ? "" : " active"}`, onclick: () => { state.scene = null; loadList(); } }, "All"),
-    d.scenes.map((s) => h("span", { class: `chip scene${state.scene === s.id ? " active" : ""}` },
-      h("button", { class: "chip-name", title: "Show this scene's artists", onclick: () => { state.scene = s.id; loadList(); } }, `${s.name} · ${s.artists}`),
-      h("button", { class: "chip-more", title: "Scene options", onclick: (e) => sceneMenu(e.currentTarget, s) }, "⋯"))),
-    h("button", { class: "chip add", onclick: newScene }, "+ Scene"));
+  // Scenes: their own section, like crates in the Crates tab. Drop an artist on one to add them.
+  const sceneRow = (s) => {
+    const el = h("div", { class: `nav-item scene-item${state.selected === `scene:${s.id}` ? " active" : ""}`, onclick: () => openScene(s),
+      title: "Open this scene's songs. Drag an artist here to add them." },
+    h("span", { class: "icon" }, "◎"), h("span", { class: "name" }, s.name), h("span", { class: "count" }, s.artists),
+    h("button", { class: "icon-btn small more", title: "Scene options", onclick: (e) => { e.stopPropagation(); sceneMenu(e.currentTarget, s); } }, "⋯"));
+    el.addEventListener("dragover", (e) => {
+      if (!e.dataTransfer.types.includes(ARTIST_DRAG)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      el.classList.add("drop-target");
+    });
+    el.addEventListener("dragleave", () => el.classList.remove("drop-target"));
+    el.addEventListener("drop", async (e) => {
+      el.classList.remove("drop-target");
+      const id = Number(e.dataTransfer.getData(ARTIST_DRAG));
+      if (!id) return;
+      e.preventDefault();
+      const a = d.artists.find((x) => x.id === id);
+      if (a?.scenes.some((x) => x.id === s.id)) { toast(`${a.name} is already in ${s.name}.`); return; }
+      await setMember(s.id, id, true);
+      toast(`Added ${a?.name || "the artist"} to ${s.name}.`, { type: "success" });
+      await loadList();
+      if (state.selected === `scene:${s.id}` || state.selected === `artist:${id}`) { renderArtistHead(); emit("refresh-tracks"); }
+    });
+    return el;
+  };
+  const scenesSection = [
+    h("div", { class: "side-title" }, h("span", {}, "Scenes"),
+      h("button", { class: "icon-btn small", title: "New scene (a group of artists, e.g. Bay Area)", onclick: newScene }, "+")),
+    h("div", { class: "artist-list" }, d.scenes.length ? d.scenes.map(sceneRow)
+      : h("p", { class: "muted small side-pad", style: { margin: "2px 0 6px" } }, "Group artists, e.g. Bay Area or Houston. Click + to make one, then drag artists onto it.")),
+  ];
 
-  const scene = state.scene ? d.scenes.find((s) => s.id === state.scene) : null;
-  const row = (a) => h("div", {
-    class: `nav-item artist-item${state.selected === `artist:${a.id}` ? " active" : ""}${a.hidden ? " dim" : ""}`, onclick: () => openArtist(a),
-  }, avatar(a, 26), h("span", { class: "name" }, a.name), h("span", { class: "count" }, a.songs));
-  // In a scene every member shows; elsewhere artists below "Min. songs" go to the Hidden section.
-  const shown = scene ? d.artists : d.artists.filter((a) => !a.hidden);
-  const hidden = scene ? [] : d.artists.filter((a) => a.hidden);
+  const row = (a) => {
+    const el = h("div", {
+      class: `nav-item artist-item${state.selected === `artist:${a.id}` ? " active" : ""}${a.hidden ? " dim" : ""}`, onclick: () => openArtist(a),
+      draggable: "true", title: d.scenes.length ? "Drag onto a scene to add" : "",
+    }, avatar(a, 26), h("span", { class: "name" }, a.name), h("span", { class: "count" }, a.songs));
+    el.addEventListener("dragstart", (e) => {
+      e.dataTransfer.setData(ARTIST_DRAG, String(a.id));
+      e.dataTransfer.effectAllowed = "copy";
+    });
+    return el;
+  };
+  // Artists below "Min. songs" go to the Hidden section.
+  const shown = d.artists.filter((a) => !a.hidden);
+  const hidden = d.artists.filter((a) => a.hidden);
   const items = shown.map(row);
 
   const least = h("input", { type: "number", min: "1", value: String(d.min_songs || 1), class: "min-songs",
@@ -150,21 +218,19 @@ function renderList() {
         ? "Hidden artists aren't exported (no Rekordbox playlist, no Artists/ folder). Their songs still go out in crates, sets and scenes."
         : "Hidden artists are still exported (“Don't export hidden artists” is off).")) : null) : null;
 
-  side.replaceChildren(
+  fill(side,   // fill() skips the empty slots (null) instead of writing "null"
     h("div", { class: "side-actions" }, search, h("div", { class: "row gap" }, sort,
       h("button", { class: "btn small grow", title: "Copy the whole library into folders: Crates/, Artists/ and Scenes/", onclick: exportLibrary }, "Export as folders…")),
       h("label", { class: "row gap small", title: "Artists with fewer songs are hidden here" },
         "Min. songs", least, h("span", { class: "muted" }, "per artist")),
       skipHiddenToggle(d.skip_hidden, () => loadList())),
-    h("div", { class: "side-pad" }, scenes,
-      scene ? h("button", { class: `nav-item${state.selected === `scene:${scene.id}` ? " active" : ""}`, onclick: () => openScene(scene) },
-        h("span", { class: "icon" }, "◎"), h("span", { class: "name" }, `All songs in ${scene.name}`)) : null,
-      d.no_artist ? h("button", { class: "nav-item", title: "Songs not linked to an artist yet", onclick: () => { emit("show-tab", "crates"); emit("select-view", "smart:no_artist"); } },
-        h("span", { class: "icon" }, "?"), h("span", { class: "name" }, "No Artist"), h("span", { class: "count" }, d.no_artist)) : null),
+    d.no_artist ? h("div", { class: "artist-list" }, h("button", { class: "nav-item", title: "Songs not linked to an artist yet", onclick: () => { emit("show-tab", "crates"); emit("select-view", "smart:no_artist"); } },
+      h("span", { class: "icon" }, "?"), h("span", { class: "name" }, "No Artist"), h("span", { class: "count" }, d.no_artist))) : null,
     picturesLine(d.pictures),
-    h("div", { class: "side-title" }, h("span", {}, scene ? `Artists in ${scene.name}` : `Artists · ${shown.length}`)),
+    ...scenesSection,
+    h("div", { class: "side-title" }, h("span", {}, `Artists · ${shown.length}`)),
     h("div", { class: "artist-list" }, items.length ? items
-      : h("p", { class: "muted small side-pad" }, state.q ? "No artist matches." : scene ? "No artists in this scene yet. Open an artist and use + Scene."
+      : h("p", { class: "muted small side-pad" }, state.q ? "No artist matches."
         : hidden.length ? `Every artist has fewer than ${d.min_songs} songs. Lower “Min. songs” or open Hidden.` : "No artists yet.")),
     hiddenSection);
 }
@@ -198,7 +264,11 @@ function picturesLine(p) {
 async function newScene() {
   const name = await promptDialog("New scene", { label: "A group of artists, e.g. Bay Area or Houston", placeholder: "Scene name", ok: "Create" });
   if (!name) return;
-  try { const r = await post("/api/scenes", { name }); state.scene = r.id; loadList(); } catch (e) { errorToast(e); }
+  try {
+    await post("/api/scenes", { name });
+    await loadList();
+    toast(`Made “${name}”. Drag artists onto it to add them.`, { type: "success", timeout: 6000 });
+  } catch (e) { errorToast(e); }
 }
 
 function sceneMenu(anchor, s) {
@@ -213,7 +283,6 @@ function sceneMenu(anchor, s) {
       if (!(await confirmDialog(`Delete “${s.name}”?`, "Only the scene goes. Its artists and songs stay.", { ok: "Delete", danger: true }))) return;
       try {
         await del(`/api/scenes/${s.id}`);
-        if (state.scene === s.id) state.scene = null;
         if (state.selected === `scene:${s.id}`) state.selected = null;
         await loadList();
         showSelected();
