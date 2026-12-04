@@ -362,7 +362,12 @@ function rekordboxCard(card, rb) {
       faq("faq-playlists", "One-time setup in Rekordbox")),
     outStatus ? h("p", {}, outStatus) : null,
     ex.on ? h("div", { class: "line" },
-      h("button", { class: "btn", title: "Write the file now instead of waiting for the automatic update", onclick: run(() => post("/api/rekordbox/export/now")) }, "Update now"),
+      h("button", { class: "btn", title: "Write the file now instead of waiting for the automatic update", onclick: run(async () => {
+        const r = await post("/api/rekordbox/export/now");
+        if (r.error) toast(r.error, { type: "error", timeout: 8000 });
+        else if (r.changed) toast(`Updated: ${r.export.playlists} playlists, ${r.export.songs} songs. In Rekordbox, refresh the rekordbox xml section.`, { type: "success", timeout: 7000 });
+        else toast("Already up to date: nothing changed since the last update.", { timeout: 5000 });
+      }) }, "Update now"),
       h("button", { class: "btn", onclick: () => post("/api/rekordbox/export/reveal").catch(errorToast) }, "Show in Finder"),
       h("button", { class: "btn", onclick: async () => { await copyText(ex.path); toast("Path copied."); } }, "Copy path")) : null);
 }

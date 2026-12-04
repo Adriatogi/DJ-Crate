@@ -369,3 +369,5 @@ def test_export_update_now(client, lib):
     rekordbox.export_path(lib).unlink(missing_ok=True)
     r = client.post("/api/rekordbox/export/now")
     assert r.status_code == 200 and rekordbox.export_path(lib).exists() and r.json()["export"]["at"]
+    assert r.json()["changed"] is True
+    assert client.post("/api/rekordbox/export/now").json()["changed"] is False     # nothing new: says so

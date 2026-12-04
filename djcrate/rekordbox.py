@@ -311,9 +311,11 @@ def write_export(st, conn) -> dict:
             tmp.write_bytes(data)
             os.replace(tmp, path)
             summary["at"] = time.time()
+            summary["changed"] = True
         else:
             prev = json.loads(db.get_setting(conn, "rekordbox_export", "{}") or "{}")
             summary["at"] = prev.get("at") or time.time()
+            summary["changed"] = False
         summary["error"] = None
     except Exception as e:
         log.exception("Rekordbox export failed")

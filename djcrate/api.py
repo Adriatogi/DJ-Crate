@@ -1487,8 +1487,8 @@ def rekordbox_export_now(conn=Depends(get_conn)):
     """Write `DJ Crate for Rekordbox.xml` right now, instead of waiting for the next automatic update."""
     if db.get_setting(conn, "rekordbox_export_on") != "1":
         raise AppError("export_off", "Turn on “Send my crates & sets to Rekordbox” first.", 400)
-    rekordbox.write_export(state, conn)
-    return rekordbox.status(conn)
+    result = rekordbox.write_export(state, conn)
+    return {**rekordbox.status(conn), "changed": bool(result.get("changed")), "error": result.get("error")}
 
 
 @app.post("/api/rekordbox/export/reveal")
