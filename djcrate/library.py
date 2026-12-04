@@ -146,6 +146,9 @@ def import_folder(state, conn, folder: Path) -> dict:
                 existing += 1
                 continue
             tid, created = db.upsert_track(conn, {**{k: v for k, v in meta.items() if k != "audio_format"}, "is_manual": 1})
+            if created:
+                from . import artists
+                artists.auto_link(conn, tid)
             row = conn.execute("SELECT file_rel_path, download_status FROM tracks WHERE id = ?", (tid,)).fetchone()
             if created or not row["file_rel_path"] or row["download_status"] == "missing":
                 conn.execute(
@@ -336,4 +339,46 @@ def export_folder(plan: list[tuple[Path, Path]], dest_root: Path, progress=None)
         copied += 1
     if progress:
         progress(len(plan), len(plan))
-    return {"copied": copied, "already_there": skipped, "missing": missing, "folder": str(dest_root / plan[0][1].parts[0]) if plan else str(dest_root)}
+    tops = {rel.parts[0] for _, rel in plan}
+    folder = dest_root / next(iter(tops)) if len(tops) == 1 else dest_root
+    return {"copied": copied, "already_there": skipped, "missing": missing, "folder": str(folder)}
+
+
+def library_export_plan(state, conn) -> list[tuple[Path, Path]]:
+    """The whole library as folders, for Export library as folders…:
+         Crates/<crate>/…    every crate (DJ Crate folders become sub-folders)
+         Artists/<artist>/…  each artist's songs (a featured song is in each of its artists)
+         Scenes/<scene>/…    each scene's songs, flat
+    Only downloaded songs that aren't in the Trash or hidden."""
+    from . import artists
+    plan = []
+    used: dict[str, set] = {}
+
+    def unique(kind: str, name: str) -> str:
+        """Two artists (or scenes, or crates) with the same name get their own folders: "Future (2)"."""
+        taken = used.setdefault(kind, set())
+        base = safe_filename(name, "")
+        out, n = base, 2
+        while out.lower() in taken:
+            out, n = f"{base} ({n})", n + 1
+        taken.add(out.lower())
+        return out
+
+    for c in conn.execute("SELECT id, name FROM crates WHERE parent_id IS NULL ORDER BY position, id").fetchall():
+        top = unique("crates", c["name"])
+        plan += [(src, Path("Crates") / top / Path(*rel.parts[1:])) for src, rel in export_plan(state, conn, c["id"])]
+
+    def songs(ids, folder: Path):
+        if not ids:
+            return
+        rows = conn.execute(f"SELECT * FROM tracks t WHERE t.id IN ({','.join('?' * len(ids))}) AND t.download_status = 'done' "
+                            f"AND t.file_rel_path IS NOT NULL AND {db.ACTIVE}", ids).fetchall()
+        for t in rows:
+            src = state.abs_path(t["file_rel_path"])
+            plan.append((src, folder / f"{safe_filename(t['title'], t['artists'])}{src.suffix.lower()}"))
+
+    for a in conn.execute("SELECT id, name FROM artists ORDER BY name COLLATE NOCASE").fetchall():
+        songs(artists.track_ids(conn, a["id"]), Path("Artists") / unique("artists", a["name"]))
+    for sc in conn.execute("SELECT id, name FROM scenes ORDER BY position, name COLLATE NOCASE").fetchall():
+        songs(artists.scene_track_ids(conn, sc["id"]), Path("Scenes") / unique("scenes", sc["name"]))
+    return plan

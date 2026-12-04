@@ -1,8 +1,9 @@
 // Formats, converting, "Export as folder…" and the Edits folder (edits and remixes from Logic & co.).
 
 import { get, native, post } from "./api.js";
-import { emit, flatCrates, store } from "./store.js";
-import { errorToast, h, modal, toast } from "./ui.js";
+import { emit, flatCrates, on, store } from "./store.js";
+import { openDocsAt } from "./docs.js";
+import { errorToast, h, menu, modal, toast } from "./ui.js";
 
 const LOSSLESS = new Set(["aiff", "wav"]);
 
@@ -66,6 +67,7 @@ export async function exportCrateFolder(c) {
 }
 
 let watchExport = false;
+on("export-started", () => { watchExport = true; });   // Export library as folders (artists.js)
 
 // Called on every status poll: tell when an export finishes.
 export function exportProgress(s) {
@@ -97,8 +99,15 @@ export async function openEditsReview() {
     try { await post("/api/edits/refresh", { track_id: u.track_id, retag }); data.updated = data.updated.filter((x) => x !== u); render(); emit("refresh-tracks"); }
     catch (err) { errorToast(err); e.target.disabled = false; }
   };
+  const firstTime = !localStorage.getItem("djc.edits_intro_seen") && data.new.length > 0;
+  if (firstTime) localStorage.setItem("djc.edits_intro_seen", "1");
   const render = () => {
     const parts = [];
+    if (firstTime) {
+      parts.push(h("div", { class: "banner info", style: { borderRadius: "6px" } },
+        "New here? These are files you (or a friend) bounced into the Edits folder. Check the title and artist, add who made it, then Add. "
+        + "The file stays in the Edits folder; bouncing again with the same name updates the song."));
+    }
     if (!data.new.length && !data.updated.length && !data.unsupported.length) {
       parts.push(h("p", { class: "muted" }, "Nothing new. Bounce (or drop) edits into the Edits folder and they show up here."));
     }
@@ -166,4 +175,67 @@ export function editsToolbar() {
   const review = document.getElementById("btn-edits-review");
   if (open) open.hidden = !inEdits;
   if (review) review.hidden = !inEdits;
+}
+
+// ---- Making an edit: open a song in Logic (or another music app), then bounce into the Edits folder.
+
+let musicApps = null;
+async function getMusicApps() {
+  if (!musicApps) {
+    try { musicApps = (await get("/api/music_apps")).apps; } catch { musicApps = []; }
+  }
+  return musicApps;
+}
+
+function bounceHowTo(appName) {
+  return h("div", { class: "edit-howto" },
+    h("ol", {},
+      h("li", {}, appName ? `Make your edit in ${appName}.` : "Open the song in Logic Pro (or Ableton, FL Studio…) and make your edit."),
+      h("li", {}, h("b", {}, "File → Bounce"), " (Export) and save it into DJ Crate's ", h("b", {}, "Edits"), " folder. WAV, AIFF or MP3."),
+      h("li", {}, "DJ Crate notices it within seconds and asks what it is. It then shows up in ", h("b", {}, "Edits & Remixes"), ".")),
+    h("p", { class: "muted small" }, "Bouncing again with the same name updates the song (so Rekordbox keeps it). A new name is a new song."));
+}
+
+export function editGuide(appName = null) {
+  modal({
+    title: appName ? `Opened in ${appName}` : "Make an edit or remix",
+    body: bounceHowTo(appName),
+    buttons: [
+      { label: "How it works (Docs)", fn: () => { openDocsAt("logic"); } },
+      { label: "Open Edits folder", fn: () => { openEditsFolder(); return false; } },
+      { label: "Got it", kind: "primary" },
+    ],
+  });
+}
+
+// The song card's "Edit in Logic Pro" button (or a menu if several music apps are installed).
+export function editInButton(t) {
+  if (t.download_status !== "done" || !t.file_rel_path) return null;
+  const btn = h("button", { class: "btn small", title: "Open this song in your music app to make an edit or remix" }, "Edit in…");
+  getMusicApps().then((apps) => {
+    if (apps.length === 1) btn.textContent = `Edit in ${apps[0].name}`;
+    else if (!apps.length) btn.textContent = "Make an edit…";
+  });
+  const open = async (app) => {
+    try { await post(`/api/tracks/${t.id}/open_in`, { app: app.path }); editGuide(app.name); } catch (e) { errorToast(e); }
+  };
+  btn.onclick = async (e) => {
+    const apps = await getMusicApps();
+    if (!apps.length) return editGuide(null);
+    if (apps.length === 1) return open(apps[0]);
+    menu(e.currentTarget, apps.map((a) => ({ label: a.name, fn: () => open(a) })));
+  };
+  return btn;
+}
+
+// What the Edits & Remixes view shows while it's empty.
+export function editsWelcome() {
+  return [
+    h("h3", {}, "Your edits and remixes live here"),
+    h("div", { class: "edit-howto", style: { textAlign: "left", maxWidth: "460px", margin: "0 auto" } }, bounceHowTo(null)),
+    h("div", { class: "row gap", style: { justifyContent: "center", marginTop: "8px" } },
+      h("button", { class: "btn primary", onclick: openEditsFolder }, "Open Edits folder"),
+      h("button", { class: "btn", onclick: () => openDocsAt("logic") }, "How it works")),
+    h("p", { class: "muted small" }, "Tip: on any downloaded song's card, “Edit in Logic Pro” opens it for you."),
+  ];
 }

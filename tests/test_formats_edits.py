@@ -365,3 +365,32 @@ def test_running_watcher_picks_up_a_bounce_by_itself(client, lib, make_audio, mo
             break
         time.sleep(0.1)
     assert w.counts()["new"] == 1
+
+
+def test_open_a_song_in_a_music_app(client, lib, make_audio, monkeypatch, tmp_path):
+    from djcrate import tools
+    apps = tmp_path / "Applications"
+    for name in ("Logic Pro.app", "GarageBand.app", "Notes.app"):
+        (apps / name).mkdir(parents=True)
+    monkeypatch.setattr(tools, "music_apps", lambda: [{"name": "Logic Pro", "path": str(apps / "Logic Pro.app")}])
+    opened = []
+    monkeypatch.setattr(tools, "open_with", lambda app, f: opened.append((app, f.name)))
+    song = make_audio(lib.library / "Song - DJ.mp3")
+    conn, tid = _song(lib, song)
+    assert client.get("/api/music_apps").json()["apps"][0]["name"] == "Logic Pro"
+    r = client.post(f"/api/tracks/{tid}/open_in", json={"app": str(apps / "Logic Pro.app")})
+    assert r.status_code == 200 and opened == [(str(apps / "Logic Pro.app"), "Song - DJ.mp3")]
+    assert (lib.library / "Edits").is_dir()
+    assert client.post(f"/api/tracks/{tid}/open_in", json={"app": "/Applications/Evil.app"}).status_code == 404
+
+
+def test_music_apps_finds_daws_logic_first(tmp_path):
+    from djcrate import tools
+    for name in ("GarageBand.app", "Ableton Live 12 Suite.app", "Logic Pro.app", "Notes.app"):
+        (tmp_path / name).mkdir()
+    assert [a["name"] for a in tools.music_apps([tmp_path])] == ["Logic Pro", "Ableton Live 12 Suite", "GarageBand"]
+
+
+def test_tutorial_logic_step_can_be_skipped(client, lib):
+    ob = client.post("/api/onboarding", json={"skipped_edits": True}).json()
+    assert ob["skipped_edits"] is True and ob["edits"] == 0

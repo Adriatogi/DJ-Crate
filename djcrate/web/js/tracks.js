@@ -1,7 +1,8 @@
 // Track table: rows, link pasting, Find YouTube link, inline player, flags,
 // multi-select (checkboxes only — no Shift-click ranges) and bulk actions.
 
-import { qualityTag } from "./edits.js";
+import { linkArtistsDialog } from "./artists.js";
+import { editsWelcome, qualityTag } from "./edits.js";
 import { get, native, patch, post } from "./api.js";
 import { cleanBadge, findTag, otherCopy, swapOwed, swapVersion } from "./cleanver.js";
 import { drag } from "./sidebar.js";
@@ -102,7 +103,7 @@ function renderEmpty() {
       "smart:hidden": "No hidden songs. Tick songs and choose Hide to keep them out of every list without deleting them.",
       "smart:trash": "The Trash is empty. Songs you delete, songs from deleted crates and songs removed from a Spotify playlist land here.",
     };
-    content = [h("h3", {}, msgs[v] || "Nothing here")];
+    content = v === "smart:edits" ? editsWelcome() : [h("h3", {}, msgs[v] || "Nothing here")];
   }
   el.replaceChildren(...content);
 }
@@ -268,6 +269,9 @@ function shortError(t) {
 }
 
 function actionButton(t) {
+  if (store.view === "smart:no_artist") {
+    return h("button", { class: "btn small primary", onclick: (e) => { e.stopPropagation(); linkArtistsDialog(t); } }, "Link artists…");
+  }
   const s = t.download_status;
   if (t.job_status === "interrupted") {
     return h("button", { class: "btn small", onclick: (e) => { e.stopPropagation(); emit("open-activity"); } }, "Resume…");

@@ -4,11 +4,14 @@ Each `## X.Y.Z` section becomes the notes of that GitHub Release.
 
 ## 1.1.0
 
+- **Artists tab:** every artist on your songs (features count), their songs, crates and scenes, with pictures from Spotify. **No Artist** in the sidebar helps link songs you added yourself. Rename and Merge change DJ Crate only.
+- **Scenes:** group artists (Bay Area, Houston…); open a scene to see all its songs, or send it to Rekordbox as a playlist.
+- **Export library as folders:** the whole library copied into Crates/, Artists/ and Scenes/ folders.
 - **AIFF and WAV:** import, play and tag lossless files (bought music, your own edits). Every song shows its quality (MP3 192, MP3 320, AIFF, WAV); click a lossless one to convert it (WAV → AIFF without loss, or → MP3 320), keeping the original if you like.
 - **Export as folder:** copy a crate's or folder's songs into a normal folder, for Logic Pro or a friend.
 - **Edits folder:** bounce edits and remixes from Logic (or anywhere) into your library's Edits folder; DJ Crate lists them for review and adds them as songs, with a **Made by** credit (the Remixer tag). Bouncing again with the same name updates the song.
 - **SoundCloud:** with cookies on, SoundCloud Go+ users download from its better-quality source.
-- Libraries opened with this version can't be opened by DJ Crate 1.0 anymore: update DJ Crate on every Mac that uses the library.
+- Library updates now only lock out older versions of DJ Crate for real breaking changes. The new parts here are additions, so DJ Crate 1.0 can still open a library used by 1.1 (it just doesn't show the new things).
 
 ## 1.0.0
 

@@ -130,7 +130,12 @@ export async function showSettings() {
           try { await post("/api/library/switch"); emit("show-tab", "crates"); emit("poll"); } catch (e) { errorToast(e); }
         },
       }, "Switch library…"),
-      h("button", { class: "btn", onclick: () => emit("rescan") }, "Rescan for missing files")),
+      h("button", { class: "btn", onclick: () => emit("rescan") }, "Rescan for missing files"),
+      h("button", { class: "btn", title: "Copy the whole library into folders: Crates/, Artists/ and Scenes/ (real copies, nothing kept in sync)", onclick: async () => {
+        const dest = await native.pickFolder("Folder to export the library into:");
+        if (!dest) return;
+        try { await post("/api/export_library", { dest }); toast("Exporting the library…", { timeout: 4000 }); emit("export-started"); } catch (e) { errorToast(e); }
+      } }, "Export library as folders…")),
     h("label", { class: "row gap", style: { cursor: "pointer", marginTop: "6px" } }, askBox, "Ask which library to open when DJ Crate starts"),
     h("p", { class: "muted small" }, "Each library has its own music, crates, notes and Spotify login — handy when several people share this Mac."));
 
@@ -357,6 +362,7 @@ function rekordboxCard(card, rb) {
       faq("faq-playlists", "One-time setup in Rekordbox")),
     outStatus ? h("p", {}, outStatus) : null,
     ex.on ? h("div", { class: "line" },
+      h("button", { class: "btn", title: "Write the file now instead of waiting for the automatic update", onclick: run(() => post("/api/rekordbox/export/now")) }, "Update now"),
       h("button", { class: "btn", onclick: () => post("/api/rekordbox/export/reveal").catch(errorToast) }, "Show in Finder"),
       h("button", { class: "btn", onclick: async () => { await copyText(ex.path); toast("Path copied."); } }, "Copy path")) : null);
 }

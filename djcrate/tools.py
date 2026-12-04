@@ -189,6 +189,30 @@ def pick_path(kind: str = "file", extensions: tuple = ()) -> str | None:
     return out.stdout.strip().rstrip("\n") or None if out.returncode == 0 else None
 
 
+# Music apps a song can be opened in to make an edit (the Edits folder brings the result back).
+MUSIC_APPS = ("Logic Pro", "Logic Pro X", "Ableton Live", "FL Studio", "GarageBand", "Bitwig Studio", "Reaper", "Studio One", "Cubase")
+
+
+def music_apps(folders=None) -> list[dict]:
+    """Installed music apps (DAWs): [{name, path}], Logic first."""
+    found = []
+    for folder in folders or (Path("/Applications"), Path.home() / "Applications"):
+        try:
+            entries = sorted(folder.glob("*.app"))
+        except OSError:
+            continue
+        for app in entries:
+            for name in MUSIC_APPS:
+                if app.stem == name or app.stem.startswith(name + " "):
+                    found.append({"name": app.stem, "path": str(app), "rank": MUSIC_APPS.index(name)})
+                    break
+    return [{"name": a["name"], "path": a["path"]} for a in sorted(found, key=lambda a: (a["rank"], a["name"]))]
+
+
+def open_with(app_path: str, file: Path) -> None:
+    subprocess.run(["open", "-a", app_path, str(file)], check=False)
+
+
 def open_app(name: str) -> None:
     subprocess.run(["open", "-a", name], check=False)
 

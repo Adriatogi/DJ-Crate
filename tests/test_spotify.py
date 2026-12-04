@@ -99,7 +99,8 @@ def test_fetch_playlist_items_skips_local_and_episodes(fake_http):
     assert [t["title"] for t in data["tracks"]] == ["Strobe", "Old field name"]
     assert data["tracks"][0] == {"spotify_id": "t1", "isrc": "CA1", "title": "Strobe", "artists": "deadmau5",
                                  "album": "For Lack", "release_date": "2009-09-22", "duration_ms": 600000,
-                                 "cover_url": "http://img", "spotify_url": "http://sp"}
+                                 "cover_url": "http://img", "spotify_url": "http://sp",
+                                 "artist_list": [{"name": "deadmau5", "id": None, "url": None}]}
     assert [s["reason"] for s in data["skipped"]] == ["Local file on Spotify (not streamable)", "Podcast episode"]
 
 

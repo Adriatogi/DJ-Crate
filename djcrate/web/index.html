@@ -13,6 +13,7 @@
     <div class="brand"><img class="brand-logo" src="/icon.png" alt="">DJ Crate</div>
     <nav class="tabs">
       <button class="tab active" data-tab="crates">Crates</button>
+      <button class="tab" data-tab="artists">Artists</button>
       <button class="tab" data-tab="cutting">Cutting</button>
       <button class="tab" data-tab="sets">Set Setter</button>
       <button class="tab" data-tab="docs">Docs</button>
@@ -65,6 +66,7 @@
           <button id="btn-mytags" class="btn mytags-only">My Tags ▾</button>
           <button id="btn-sort" class="btn" title="Sort">Sort ▾</button>
           <button id="btn-resync" class="btn" hidden>↻ Re-sync from Spotify</button>
+          <button id="btn-link-suggested" class="btn" hidden title="Link every song here whose artists each match exactly one artist you have">Link all suggested</button>
           <button id="btn-edits-review" class="btn" hidden title="New or re-bounced files in the Edits folder">Review new edits</button>
           <button id="btn-edits-folder" class="btn" hidden title="Bounce your edits and remixes from Logic (or anywhere) into this folder">Open Edits folder</button>
           <button id="btn-empty-trash" class="btn danger" hidden>Empty Trash…</button>
@@ -76,6 +78,7 @@
           <button id="btn-view-menu" class="icon-btn" title="More">⋯</button>
         </div>
         <div id="bulkbar" hidden></div>
+        <div id="artist-head" hidden></div>
         <div class="table-wrap" id="table-wrap">
           <table id="tracks">
             <thead>
@@ -104,6 +107,7 @@
       <aside id="detail" hidden></aside>
     </div>
 
+    <div id="view-artists" class="view"></div>
     <div id="view-cutting" class="view"></div>
     <div id="view-sets" class="view"></div>
     <div id="view-docs" class="view"></div>

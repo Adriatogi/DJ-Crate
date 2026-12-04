@@ -1,5 +1,6 @@
 // Crates tab controller: which view is selected, toolbar, loading data.
 
+import { linkAllSuggested, noArtistToolbar, renderArtistHead } from "./artists.js";
 import { editsToolbar, openEditsFolder, openEditsReview } from "./edits.js";
 import { swapOwed, swapVersion } from "./cleanver.js";
 import { get, post } from "./api.js";
@@ -108,13 +109,15 @@ export async function refreshTracks() {
 export function selectView(view) {
   if (view !== store.view) {
     store.view = view;
-    localStorage.setItem("djc.view", view);
+    // Artist and scene pages belong to the Artists tab: Crates reopens where you left it.
+    if (!view.startsWith("artist:") && !view.startsWith("scene:")) localStorage.setItem("djc.view", view);
     resetTable();
     closeDetail();
     store.tracks = [];
   }
   renderSidebar();
   renderToolbar();
+  renderArtistHead();
   refreshTracks();
 }
 
@@ -124,6 +127,7 @@ function viewInfo() {
     const c = findCrate(Number(v.split(":")[1]));
     return { name: c?.name || "…", crate: c };
   }
+  if (v.startsWith("artist:") || v.startsWith("scene:")) return { name: store.viewNames?.[v] || "…", crate: null };
   const key = v.split(":")[1];
   const s = [...(store.sidebar?.smart || []), ...(store.sidebar?.bins || [])].find((x) => x.key === key);
   return { name: s?.name || "All Tracks", crate: null };
@@ -172,6 +176,7 @@ function renderToolbar() {
   const toDownload = ts.filter((t) => (t.source_url && ["none", "error"].includes(t.download_status)) || swapOwed(t)).length;
   renderAutofill();
   editsToolbar();
+  noArtistToolbar();
   const inTrash = store.view === "smart:trash";
   const empty = document.getElementById("btn-empty-trash");
   empty.hidden = !inTrash || !ts.length;
@@ -310,6 +315,8 @@ export function initCrates() {
   renderMytagButton();
   // Empty Trash works on everything in the Trash, so clear the search first to show them all.
   document.getElementById("btn-edits-folder").onclick = openEditsFolder;
+  document.getElementById("btn-link-suggested").onclick = linkAllSuggested;
+  on("view-name", (name) => { document.getElementById("view-name").textContent = name; });
   document.getElementById("btn-edits-review").onclick = openEditsReview;
   document.getElementById("btn-empty-trash").onclick = async () => {
     const search = document.getElementById("search");

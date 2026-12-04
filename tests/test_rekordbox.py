@@ -360,3 +360,12 @@ def test_library_from_mains_v10_upgrades_cleanly(tmp_path, monkeypatch):
     assert db.current_version(conn) == db.SCHEMA_VERSION
     assert {"clean_url", "rekordbox_mytags", "trashed_at", "hidden_at"} <= db._columns(conn, "tracks")
     assert "from_source" in db._columns(conn, "crate_tracks") and "url" in db._columns(conn, "jobs")
+
+
+def test_export_update_now(client, lib):
+    assert client.post("/api/rekordbox/export/now").status_code == 400          # off: say so
+    client.put("/api/rekordbox/export", json={"on": True})
+    from djcrate import rekordbox
+    rekordbox.export_path(lib).unlink(missing_ok=True)
+    r = client.post("/api/rekordbox/export/now")
+    assert r.status_code == 200 and rekordbox.export_path(lib).exists() and r.json()["export"]["at"]

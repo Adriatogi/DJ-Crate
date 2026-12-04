@@ -5,6 +5,7 @@
 
 import { post } from "./api.js";
 import { openDocsAt } from "./docs.js";
+import { openEditsFolder } from "./edits.js";
 import { emit } from "./store.js";
 import { errorToast, h, modal } from "./ui.js";
 
@@ -66,6 +67,21 @@ function steps(s) {
         ["Open Settings", () => emit("show-tab", "settings"), true],
         ["Step by step", () => openDocsAt("faq-xml")],
         ["Skip, I don't use Rekordbox", () => post("/api/onboarding", { skipped_rekordbox: true }).then(() => emit("poll")).catch(errorToast)],
+      ],
+    },
+    {
+      done: ob.edits > 0 || !!ob.skipped_edits, title: "Edits & remixes (Logic Pro)",
+      text: "Optional: make your own edits and remixes in Logic Pro (or Ableton, FL Studio…), and DJ Crate keeps them with the rest of your music.",
+      sub: [
+        "On a downloaded song's card, click “Edit in Logic Pro”. It opens the song in Logic.",
+        "Make your edit, then File → Bounce into DJ Crate's Edits folder.",
+        "DJ Crate notices it and asks what it is (title, artist, who made it). Then it's in Edits & Remixes.",
+        "Bounce again with the same name to update it. A new name is a new song.",
+      ],
+      actions: [
+        ["Open Edits folder", () => openEditsFolder(), true],
+        ["Step by step", () => openDocsAt("logic")],
+        ["Skip, I don't make edits", () => post("/api/onboarding", { skipped_edits: true }).then(() => emit("poll")).catch(errorToast)],
       ],
     },
   ];

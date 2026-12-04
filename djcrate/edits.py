@@ -162,6 +162,8 @@ class EditsWatcher:
                 (track["title"], track["artists"], track["album"], track["remixer"], rel, tags.duration_ms(p),
                  tags.audio_format(p), signature(p), db.norm_key(track["title"], track["artists"])))
             tid = cur.lastrowid
+            from . import artists as artist_links   # (the `artists` argument is the artist text)
+            artist_links.auto_link(conn, tid)
             if crate_id:
                 db.add_to_crate(conn, crate_id, [tid])
         self._forget(rel)

@@ -1,6 +1,7 @@
 // App shell: tabs, status polling, status strip, banners, startup/crash
 // screens, Activity panel, keyboard shortcuts.
 
+import { returnSongPane, showArtists } from "./artists.js";
 import { editsBanner, exportProgress } from "./edits.js";
 import { get, native, post } from "./api.js";
 import { swapVersion } from "./cleanver.js";
@@ -35,16 +36,22 @@ let pendingTrackRefresh = false;
 
 // ------------------------------------------------ tabs
 
+// The song list is on screen in Crates, and in Artists while an artist or scene is open.
+const songPaneShown = () => tab === "crates" || (tab === "artists" && /^(artist|scene):/.test(store.view));
+
 function showTab(name) {
   tab = name;
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
   if (name === "sets") showSets();
+  if (name === "artists") showArtists();
+  if (name !== "artists") returnSongPane();
+  if (name === "crates" && /^(artist|scene):/.test(store.view)) selectView(localStorage.getItem("djc.view") || "smart:all");
   if (name === "cutting") showCutting();
   if (name === "docs") showDocs();
   if (name === "settings") showSettings();
-  if (name !== "crates") closePlayer();
-  if (name === "crates" && pendingTrackRefresh) { pendingTrackRefresh = false; refreshTracks(); }
+  if (name !== "crates" && name !== "artists") closePlayer();
+  if (songPaneShown() && pendingTrackRefresh) { pendingTrackRefresh = false; refreshTracks(); }
 }
 
 // ------------------------------------------------ status polling
@@ -98,14 +105,14 @@ async function poll() {
     const key = `${q.queued}|${q.running}|${q.failed}|${q.interrupted}`;
     // While downloads run, keep the table + counts live.
     if (q.queued || q.running || key !== lastQueueKey) {
-      if (tab === "crates") refreshTracks();
+      if (songPaneShown()) refreshTracks();
       if (key !== lastQueueKey) refreshSidebar();
     }
     lastQueueKey = key;
     // Rekordbox re-export picked up by the watcher: refresh BPM & key.
     const rb = s.rekordbox;
     if (rb && lastRekordboxAt !== undefined && rb.at && rb.at !== lastRekordboxAt) {
-      if (tab === "crates") refreshTracks(); else pendingTrackRefresh = true;
+      if (songPaneShown()) refreshTracks(); else pendingTrackRefresh = true;
       if (tab === "settings") showSettings();
       toast(rb.error || `Updated BPM & key for ${rb.matched} songs from Rekordbox`, { type: rb.error ? "warn" : "success" });
     }
@@ -119,7 +126,7 @@ async function poll() {
       lastCleanNotice = Date.now();
       const found = Math.max(1, (s.clean.flagged ?? 0) - cleanSeen);
       cleanSeen = s.clean.flagged ?? 0;
-      if (tab === "crates") refreshTracks(); else pendingTrackRefresh = true;
+      if (songPaneShown()) refreshTracks(); else pendingTrackRefresh = true;
       emit("refresh-sidebar");
       announceClean(cf, found);
     }

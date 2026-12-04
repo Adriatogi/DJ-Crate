@@ -227,7 +227,9 @@ class Client:
             raise SpotifyError("spotify_down", f"Spotify had a problem ({r.status_code}). Try again shortly.", 502)
         self.tokens = _store_token_response(self.client_id, r.json(), self.tokens, self.owner)
 
-    def get(self, path: str, params: dict | None = None) -> dict:
+    def get(self, path: str, params: dict | None = None, patient: bool = True) -> dict:
+        """patient=False (background extras like artist pictures): on "slow down" (429), give up at
+        once with the wait Spotify asked for (SpotifyError.retry_after) instead of sleeping and retrying."""
         url = path if path.startswith("http") else API + path
         refreshed = False
         for attempt in range(6):
@@ -251,7 +253,12 @@ class Client:
                 clear_tokens(self.client_id, self.owner)
                 raise SpotifyError("revoked", "You've been logged out of Spotify. Log in again — your crates are safe.", 401)
             if r.status_code == 429:
-                wait = min(int(r.headers.get("Retry-After", "5") or 5), 60)
+                asked = int(r.headers.get("Retry-After", "5") or 5)
+                if not patient:
+                    err = SpotifyError("rate_limited", "Spotify asked DJ Crate to slow down. It tries again later.", 429)
+                    err.retry_after = asked
+                    raise err
+                wait = min(asked, 60)
                 log.info("Spotify rate limit; waiting %ss", wait)
                 progress["text"] = f"Spotify asked us to slow down — waiting {wait}s…"
                 time.sleep(wait)
@@ -316,6 +323,9 @@ def parse_track(t: dict) -> dict:
         "duration_ms": t.get("duration_ms"),
         "cover_url": images[0]["url"] if images else None,
         "spotify_url": (t.get("external_urls") or {}).get("spotify"),
+        # Who's on it, exactly (IDs), for artists.link_spotify. Not a track column.
+        "artist_list": [{"name": a.get("name"), "id": a.get("id"), "url": (a.get("external_urls") or {}).get("spotify")}
+                        for a in t.get("artists") or [] if a.get("name")],
     }
 
 
@@ -383,6 +393,71 @@ def my_playlists(client: Client) -> list[dict]:
     finally:
         progress["text"] = ""
     return out
+
+
+GENTLE_GAP_S = 1.0     # between background requests (artist info, pictures)
+SINGLE_MAX = 10        # if batch requests are refused: at most this many one-by-one requests per run
+
+
+def _gentle_batches(client: Client, path: str, key: str, ids: list[str], max_requests: int) -> list[dict]:
+    """Fetch /path?ids=… in batches of 50, at most `max_requests` requests, a second apart.
+    Never retries on "slow down" (raises with retry_after). Falls back to a few single requests
+    only if the batch endpoint is refused."""
+    items, used = [], 0
+    for i in range(0, len(ids), 50):
+        if used >= max_requests:
+            break
+        if used:
+            time.sleep(GENTLE_GAP_S)
+        chunk = ids[i:i + 50]
+        used += 1
+        try:
+            items += client.get(path, {"ids": ",".join(chunk)}, patient=False).get(key) or []
+        except SpotifyError as e:
+            if not _endpoint_refused(e):
+                raise
+            for one in chunk[:SINGLE_MAX]:
+                time.sleep(GENTLE_GAP_S)
+                items.append(_get_or_none(client, f"{path}/{one}"))
+            break
+    return [x for x in items if x]
+
+
+def artist_images(client: Client, ids: list[str], max_requests: int = 1) -> dict[str, str | None]:
+    """{spotify artist id: picture url, or None if Spotify has none}, gently (see _gentle_batches)."""
+    out = {}
+    for a in _gentle_batches(client, "/artists", "artists", ids, max_requests):
+        if a.get("id"):
+            imgs = a.get("images") or []
+            out[a["id"]] = imgs[len(imgs) // 2]["url"] if imgs else None   # the middle size (~300px)
+    return out
+
+
+def _endpoint_refused(e: "SpotifyError") -> bool:
+    """The batch endpoint isn't available to this app (403/404/400), as opposed to offline/rate-limited."""
+    return any(c in (e.code or "") for c in ("403", "404", "400", "forbidden", "not_found", "bad_request"))
+
+
+def _get_or_none(client: Client, path: str):
+    try:
+        return client.get(path, patient=False)
+    except SpotifyError as e:
+        if _endpoint_refused(e):
+            return None
+        raise
+
+
+def track_artists(client: Client, track_ids: list[str], max_requests: int = 2) -> dict[str, list[dict]]:
+    """{spotify track id: [{name, id, url}, ...]}: exactly who's on each song, gently."""
+    return {t["id"]: parse_track(t)["artist_list"] for t in _gentle_batches(client, "/tracks", "tracks", track_ids, max_requests) if t.get("id")}
+
+
+def search_artists(client: Client, q: str) -> list[dict]:
+    """Find on Spotify: artists matching a name (you pick the right one)."""
+    items = (client.get("/search", {"q": q, "type": "artist", "limit": 8}).get("artists") or {}).get("items") or []
+    return [{"id": a["id"], "name": a.get("name"), "url": (a.get("external_urls") or {}).get("spotify"),
+             "image_url": a["images"][len(a["images"]) // 2].get("url") if a.get("images") else None,
+             "genres": (a.get("genres") or [])[:3]} for a in items if a and a.get("id")]
 
 
 def plan_resync(current: dict[int, tuple[bool, bool]], fetched: list[int]) -> dict:

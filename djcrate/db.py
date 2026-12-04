@@ -411,6 +411,44 @@ MIGRATIONS.append(  # v19: AIFF/WAV and edits from Logic etc.: each file's forma
     ALTER TABLE tracks ADD COLUMN file_signature TEXT"""
 )
 
+MIGRATIONS.append(  # v20: artists as their own records (features count), IDs per platform, and Scenes of artists
+    """CREATE TABLE artists (
+        id          INTEGER PRIMARY KEY,
+        name        TEXT NOT NULL,
+        norm_name   TEXT NOT NULL,
+        image_url   TEXT,
+        created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX artists_norm ON artists(norm_name);
+    CREATE TABLE artist_ids (
+        artist_id   INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+        platform    TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        url         TEXT,
+        PRIMARY KEY (platform, external_id)
+    );
+    CREATE TABLE track_artists (
+        track_id    INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        artist_id   INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+        position    INTEGER NOT NULL DEFAULT 0,
+        role        TEXT NOT NULL DEFAULT 'main' CHECK (role IN ('main', 'featured', 'remixer')),
+        source      TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('spotify', 'parsed', 'manual')),
+        PRIMARY KEY (track_id, artist_id, role)
+    );
+    CREATE INDEX track_artists_artist ON track_artists(artist_id);
+    CREATE TABLE scenes (
+        id          INTEGER PRIMARY KEY,
+        name        TEXT NOT NULL,
+        position    INTEGER NOT NULL DEFAULT 0,
+        rekordbox   INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE scene_artists (
+        scene_id    INTEGER NOT NULL REFERENCES scenes(id) ON DELETE CASCADE,
+        artist_id   INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+        PRIMARY KEY (scene_id, artist_id)
+    )"""
+)
+
 
 def _columns(conn, table: str) -> set[str]:
     return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
@@ -452,12 +490,14 @@ SMART_CRATES: dict[str, tuple[str, str]] = {
     "needs_link": ("Needs Link", "(coalesce(t.source_url, '') = '' AND t.download_status NOT IN ('done', 'missing'))"),
     "to_download": ("Ready to Download", f"((coalesce(t.source_url, '') <> '' AND t.download_status IN ('none', 'error')) OR {FAILED_SWAP_SQL})"),
     "downloaded": ("Downloaded", "t.download_status = 'done'"),
-    "edits": ("Edits", "t.is_edit = 1"),
+    "edits": ("Edits & Remixes", "t.is_edit = 1"),
     "check_version": ("Check Version", CHECK_VERSION_SQL),
     "clean_versions": ("Clean Versions", CLEAN_SQL),
     # Songs left loose, e.g. their crate was deleted before the Trash existed: review them, then trash or keep.
     "no_crate": ("Not in a Crate", "NOT EXISTS (SELECT 1 FROM crate_tracks ct WHERE ct.track_id = t.id AND ct.removed_from_source = 0)"),
     "missing": ("Missing Files", "t.download_status = 'missing'"),
+    # Songs not linked to any artist yet (see artists.py): link them from here.
+    "no_artist": ("No Artist", "NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id)"),
 }
 
 
@@ -483,10 +523,75 @@ def tx(conn: sqlite3.Connection):
         conn.execute("COMMIT")
 
 
-def current_version(conn: sqlite3.Connection) -> int:
+# ---------------------------------------------------------------- migrations
+#
+# v1-v18 are numbered (what DJ Crate 1.0 shipped with). Everything after is NAMED, and marked
+# additive or breaking:
+#   * additive: only adds tables/columns. An older DJ Crate can still open the library (it just
+#     doesn't use the new parts), so the number older apps check (`schema_version`) doesn't move.
+#   * breaking: renames/removes/changes meaning. Raises the compatibility number, so older apps
+#     refuse the library instead of damaging it.
+# The library records the named ones it has in `schema_migrations`, so two branches adding
+# migrations at the same time don't clash: each is applied once, by name, in list order.
+# Names start with the date they were written ("YYYY-MM-DD-what"), and tests/test_migrations.py
+# fails if two ever match, so a clash is caught when branches are merged.
+LEGACY_COUNT = 18
+NAMED: dict[int, tuple[str, bool]] = {      # position in MIGRATIONS -> (name, additive)
+    19: ("2026-12-02-logic-formats", True),
+    20: ("2026-12-03-artists", True),
+}
+RENAMED = {"logic-formats": "2026-12-02-logic-formats", "artists": "2026-12-03-artists"}   # earlier names
+# The highest compatibility number this app understands: 18 + its breaking named migrations.
+MAX_COMPAT = LEGACY_COUNT + sum(1 for _, additive in NAMED.values() if not additive)
+
+
+def compat_version(conn: sqlite3.Connection) -> int:
+    """The number older DJ Crates check (they refuse a library above what they know)."""
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
     row = conn.execute("SELECT version FROM schema_version").fetchone()
     return row[0] if row else 0
+
+
+def applied_named(conn: sqlite3.Connection) -> set[str]:
+    conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, additive INTEGER NOT NULL, "
+                 "applied_at TEXT NOT NULL DEFAULT (datetime('now')))")
+    return {RENAMED.get(r[0], r[0]) for r in conn.execute("SELECT name FROM schema_migrations")}
+
+
+def current_version(conn: sqlite3.Connection) -> int:
+    """How many of the known migrations this library has (numbered + named)."""
+    return min(compat_version(conn), LEGACY_COUNT) + len(applied_named(conn) & {n for n, _ in NAMED.values()})
+
+
+def _set_compat(conn, version: int) -> None:
+    conn.execute("DELETE FROM schema_version")
+    conn.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))
+
+
+def _adopt_named(conn) -> None:
+    """Libraries that ran v19/v20 back when they were plain numbers: record them by name, and put
+    the compatibility number back to 18 (they were additive), so DJ Crate 1.0 can open them again."""
+    has_table = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").fetchone()
+    v = compat_version(conn)
+    if has_table or v <= LEGACY_COUNT:
+        return            # already named (or nothing past v18): nothing to convert
+    applied_named(conn)
+    with tx(conn):
+        for pos, (name, additive) in NAMED.items():
+            if pos <= v:
+                conn.execute("INSERT OR IGNORE INTO schema_migrations (name, additive) VALUES (?, ?)", (name, int(additive)))
+        breaking = conn.execute("SELECT count(*) FROM schema_migrations WHERE additive = 0").fetchone()[0]
+        _set_compat(conn, LEGACY_COUNT + breaking)
+
+
+def _apply_renames(conn) -> None:
+    applied_named(conn)
+    old = [r[0] for r in conn.execute("SELECT name FROM schema_migrations") if r[0] in RENAMED]
+    if old:
+        with tx(conn):
+            for name in old:
+                conn.execute("UPDATE OR IGNORE schema_migrations SET name = ? WHERE name = ?", (RENAMED[name], name))
+                conn.execute("DELETE FROM schema_migrations WHERE name = ?", (name,))
 
 
 def migrate(conn: sqlite3.Connection, backup_fn=None) -> None:
@@ -495,18 +600,31 @@ def migrate(conn: sqlite3.Connection, backup_fn=None) -> None:
     `backup_fn(version)` is called before migrating an existing database, so a
     failed migration never leaves you without a copy.
     """
-    version = _effective_version(conn, current_version(conn))
-    if version > SCHEMA_VERSION:
+    version = _effective_version(conn, compat_version(conn))
+    if version != compat_version(conn):
+        with tx(conn):
+            _set_compat(conn, version)
+    _adopt_named(conn)
+    _apply_renames(conn)
+    version = compat_version(conn)
+    if version > MAX_COMPAT:
         raise RuntimeError(
-            f"This library was created by a newer DJ Crate (schema v{version}, this app knows v{SCHEMA_VERSION}). Update the app."
+            f"This library was changed by a newer DJ Crate in a way this version can't read (compatibility v{version}, "
+            f"this app knows v{MAX_COMPAT}). Update the app."
         )
-    if version == SCHEMA_VERSION:
+    version = min(version, LEGACY_COUNT)
+    applied = applied_named(conn)
+    upto = min(SCHEMA_VERSION, LEGACY_COUNT)
+    legacy = list(range(version + 1, upto + 1))
+    named = [pos for pos in sorted(NAMED) if pos <= SCHEMA_VERSION and NAMED[pos][0] not in applied]
+    if not legacy and not named:
         return
-    if version > 0 and backup_fn:
-        backup_fn(version)
-    for target in range(version + 1, SCHEMA_VERSION + 1):
-        log.info("Migrating database to v%d", target)
-        step = MIGRATIONS[target - 1]
+    if (version > 0 or applied) and backup_fn:
+        backup_fn(current_version(conn))
+    for pos in legacy + named:
+        name, additive = NAMED.get(pos, (None, False))
+        log.info("Migrating database: %s", name or f"v{pos}")
+        step = MIGRATIONS[pos - 1]
         # executescript() commits implicitly, so run statements one by one in a real transaction.
         with tx(conn):
             if callable(step):
@@ -514,8 +632,12 @@ def migrate(conn: sqlite3.Connection, backup_fn=None) -> None:
             else:
                 for stmt in _statements(step):
                     conn.execute(stmt)
-            conn.execute("DELETE FROM schema_version")
-            conn.execute("INSERT INTO schema_version (version) VALUES (?)", (target,))
+            if name:
+                conn.execute("INSERT INTO schema_migrations (name, additive) VALUES (?, ?)", (name, int(additive)))
+                if not additive:
+                    _set_compat(conn, compat_version(conn) + 1)
+            else:
+                _set_compat(conn, pos)
 
 
 def _statements(sql: str) -> list[str]:

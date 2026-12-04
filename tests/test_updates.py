@@ -140,7 +140,7 @@ def test_bundle_detection_and_library_default(tmp_path, monkeypatch):
 def test_onboarding_progress_and_dismiss(client, lib):
     from djcrate import db
     ob = client.get("/api/status").json()["onboarding"]
-    assert ob == {"asked": False, "dismissed": False, "skipped_rekordbox": False, "fresh": True, "playlists": 0, "linked": 0, "downloaded": 0}
+    assert ob == {"asked": False, "dismissed": False, "skipped_rekordbox": False, "skipped_edits": False, "edits": 0, "fresh": True, "playlists": 0, "linked": 0, "downloaded": 0}
     # "No thanks" in the popup
     ob = client.post("/api/onboarding", json={"asked": True, "dismissed": True}).json()
     assert ob["asked"] and ob["dismissed"]

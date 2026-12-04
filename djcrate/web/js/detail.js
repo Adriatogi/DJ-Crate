@@ -2,7 +2,7 @@
 // samples. One card for the whole app: the Crates side panel, and Cutting's
 // right panel (via songCard).
 
-import { qualityTag } from "./edits.js";
+import { editInButton, qualityTag } from "./edits.js";
 import { patch, post } from "./api.js";
 import { cleanSection } from "./cleanver.js";
 import { samplesSection } from "./samples.js";
@@ -106,6 +106,7 @@ export function songCard(t, { onClose = null, extra = null, openSong, openTitle,
       t.file_rel_path && t.download_status !== "missing"
         ? h("button", { class: "btn small", onclick: () => post("/api/reveal", { track_id: t.id }).catch(errorToast) }, "Show in Finder") : null,
       t.file_rel_path ? h("button", { class: "btn small", onclick: () => relocateTrack(t) }, "Relocate…") : null,
+      editInButton(t),
       hasFile ? h("button", { class: "btn small", onclick: retag }, t.tag_error ? "Retry tags" : "Rewrite tags") : null),
     binActions(t),
   ];
