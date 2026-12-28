@@ -6,7 +6,7 @@ import { skipHiddenToggle } from "./artists.js";
 import { emit, flatCrates, store } from "./store.js";
 import { copyText, errorToast, fill, h, modal, toast } from "./ui.js";
 
-const WHO = [["rekordbox", "Rekordbox"], ["djcrate", "DJ Crate"], ["logic", "Logic Pro"]];
+const WHO = [["rekordbox", "Rekordbox"], ["folder", "Folder"], ["djcrate", "DJ Crate"], ["logic", "Logic Pro"]];
 
 // "Include hidden crates (and the songs they hid)": shown only when some crate is hidden.
 function hiddenTick(checked, onChange) {
@@ -38,6 +38,7 @@ export function openExport() {
     try {
       const fake = { setButtons: (b) => current() && m.setButtons(b) };   // a stale pane can't take the buttons
       if (key === "rekordbox") await rekordboxPane(target, fake);
+      else if (key === "folder") folderPane(target, fake);
       else if (key === "logic") await logicPane(target, fake);
       else await djcratePane(target, fake);
       if (current()) fill(pane, target);
@@ -60,18 +61,18 @@ export async function exportRekordboxNow() {
 
 // Which libraries go in the Rekordbox file (all ticked unless you untick one), one per row.
 function libraryTicks(libs) {
-  if (libs.length < 2) return null;
-  return h("div", { class: "field" }, h("label", {}, "Libraries in the file"),
-    libs.map((l) => {
-      const box = h("input", { type: "checkbox", class: "sel", checked: l.included, disabled: !l.exists });
-      box.addEventListener("change", async () => {
-        try { await put("/api/rekordbox/libraries", { path: l.path, included: box.checked }); emit("poll"); }
-        catch (e) { errorToast(e); box.checked = !box.checked; }
-      });
-      return h("label", { class: "row gap", style: { cursor: "pointer" }, title: l.path }, box, l.name,
-        l.exists ? null : h("span", { class: "muted small" }, " (not found: drive unplugged?)"));
-    }));
+  return libs.map((l) => {
+    const box = h("input", { type: "checkbox", class: "sel", checked: l.included, disabled: !l.exists });
+    box.addEventListener("change", async () => {
+      try { await put("/api/rekordbox/libraries", { path: l.path, included: box.checked }); emit("poll"); }
+      catch (e) { errorToast(e); box.checked = !box.checked; }
+    });
+    return h("label", { class: "row gap export-opt", title: l.path }, box, l.name,
+      l.exists ? null : h("span", { class: "muted small" }, "not found (drive unplugged?)"));
+  });
 }
+
+const section = (title, ...children) => h("div", { class: "export-section" }, h("h4", {}, title), ...children);
 
 async function rekordboxPane(pane, m) {
   const [st, s, rl] = await Promise.all([get("/api/status"), get("/api/settings"), get("/api/rekordbox/libraries")]);
@@ -81,42 +82,47 @@ async function rekordboxPane(pane, m) {
     try { await put("/api/rekordbox/export", { on: auto.checked }); emit("poll"); } catch (e) { errorToast(e); auto.checked = !auto.checked; }
   });
   const ago = (t) => { const mins = Math.round((Date.now() / 1000 - t) / 60); return mins < 2 ? "just now" : mins < 60 ? `${mins} min ago` : `${Math.round(mins / 60)} h ago`; };
+  const path = ex.combined?.path || "";
   fill(pane,
-    h("p", {}, "A playlist for every crate, set, artist and scene. Only playlists are sent, never BPM, key, grids, cues or tags."),
-    h("p", {}, h("b", {}, "Point Rekordbox at this one file"), " (Preferences → Advanced → rekordbox xml): it holds ",
-      h("b", {}, "every library"), " on this Mac, each in its own ", h("code", {}, "DJ Crate · <library>"), " folder, so you never change it when you switch library."),
-    h("div", { class: "row gap small" }, h("code", { class: "grow lib-path" }, ex.combined?.path || ""),
-      h("button", { class: "btn small", onclick: async () => { await copyText(ex.combined?.path || ""); toast("Path copied."); } }, "Copy path")),
-    libraryTicks(rl.libraries),
-    ex.combined?.left_out?.length ? h("p", { class: "muted small" }, `Not in it right now: ${ex.combined.left_out.join(", ")} (its drive isn't plugged in, or open it once so DJ Crate can update it).`) : null,
-    ex.combined?.error ? h("p", { class: "muted small" }, `⚠ ${ex.combined.error}`) : null,
-    h("label", { class: "row gap", style: { cursor: "pointer" } }, auto, "Keep it up to date by itself"),
-    skipHiddenToggle(s.artists_skip_hidden),
-    hiddenTick(ex.include_hidden, async (on, box) => {
-      try { await put("/api/rekordbox/export", { include_hidden: on }); emit("poll"); } catch (e) { errorToast(e); box.checked = !on; }
-    }).row,
-    ex.at || ex.error ? h("p", { class: "muted small" }, ex.error ? `⚠ ${ex.error}`
-      : `Last exported ${ago(ex.at)} · ${ex.playlists} playlists · ${ex.songs} songs${ex.skipped ? ` · ${ex.skipped} not downloaded yet (left out)` : ""}`) : null,
-    ex.path ? h("div", { class: "row gap small" },
-      h("button", { class: "btn small", onclick: () => post("/api/rekordbox/export/reveal").catch(errorToast) }, "Show in Finder"),
-      null) : null,
-    h("h4", { style: { marginBottom: "4px" } }, "Copy the songs to a folder"),
-    h("p", { class: "muted small", style: { marginTop: 0 } },
-      "For another computer or a drive: in the folder you choose, DJ Crate makes a ", h("code", {}, "DJ Crate for Rekordbox"), " folder with copies of the songs and a ",
-      h("code", {}, "DJ Crate for Rekordbox.xml"), " next to them that points at those copies, so the folder works on its own. ",
-      "Copying into the same folder again only updates what changed."),
-    h("button", {
-      class: "btn", onclick: async () => {
-        const dest = await native.pickFolder("Folder to copy the songs into:");
-        if (!dest) return;
-        try {
-          await post("/api/export/rekordbox_folder", { dest });
-          toast("Copying the songs for Rekordbox…", { timeout: 4000 });
-          emit("export-started");
-        } catch (e) { errorToast(e); }
-      },
-    }, "Copy to a folder…"));
+    h("p", { class: "muted", style: { marginTop: 0 } }, "A playlist for every crate, set, artist and scene. Only playlists, never BPM, key, grids, cues or tags."),
+    section("The file Rekordbox reads",
+      h("div", { class: "row gap" }, h("code", { class: "grow lib-path" }, path),
+        h("button", { class: "btn small", onclick: async () => { await copyText(path); toast("Path copied."); } }, "Copy path"),
+        h("button", { class: "btn small", onclick: () => post("/api/rekordbox/export/reveal").catch(errorToast) }, "Show in Finder")),
+      h("p", { class: "muted small" }, "One file for every library on this Mac. Set it once in Rekordbox: Preferences → Advanced → rekordbox xml."),
+      ex.at || ex.error ? h("p", { class: "small" }, ex.error ? `⚠ ${ex.error}`
+        : `Last exported ${ago(ex.at)} · ${ex.playlists} playlists · ${ex.songs} songs${ex.skipped ? ` · ${ex.skipped} not downloaded yet (left out)` : ""}`) : null,
+      ex.combined?.error ? h("p", { class: "small" }, `⚠ ${ex.combined.error}`) : null),
+    rl.libraries.length > 1 ? section("Libraries in it",
+      libraryTicks(rl.libraries),
+      ex.combined?.left_out?.length ? h("p", { class: "muted small" }, `Left out right now: ${ex.combined.left_out.join(", ")} (drive not plugged in, or open it once so DJ Crate can update it).`) : null) : null,
+    section("Options",
+      h("label", { class: "row gap export-opt" }, auto, "Keep it up to date by itself"),
+      skipHiddenToggle(s.artists_skip_hidden),
+      hiddenTick(ex.include_hidden, async (on, box) => {
+        try { await put("/api/rekordbox/export", { include_hidden: on }); emit("poll"); } catch (e) { errorToast(e); box.checked = !on; }
+      }).row));
   m.setButtons([{ label: "Close" }, { label: "Export now", kind: "primary", fn: async () => { await exportRekordboxNow(); return false; } }]);
+}
+
+// ------------------------------------------------ Folder (the songs and a Rekordbox file, for another computer or a drive)
+
+function folderPane(pane, m) {
+  fill(pane,
+    h("p", { style: { marginTop: 0 } }, "Copies of your songs plus a Rekordbox file that points at those copies, so the folder works on its own: on another computer, or a USB drive."),
+    section("What you get",
+      h("p", { class: "muted small" }, "In the folder you choose, a ", h("code", {}, "DJ Crate for Rekordbox"), " folder with ", h("code", {}, "Music/"),
+        " and ", h("code", {}, "DJ Crate for Rekordbox.xml"), ". On the other computer, point Rekordbox at that XML. ",
+        "Copying into the same folder again only updates what changed, and never touches your own files there.")));
+  m.setButtons([{ label: "Close" }, {
+    label: "Choose folder and copy", kind: "primary", fn: async () => {
+      const dest = await native.pickFolder("Folder to copy the songs into:");
+      if (!dest) return false;
+      await post("/api/export/rekordbox_folder", { dest });
+      toast("Copying the songs…", { timeout: 4000 });
+      emit("export-started");
+    },
+  }]);
 }
 
 // ------------------------------------------------ DJ Crate
