@@ -114,7 +114,7 @@ export function crateMenu(anchor, c) {
     items.push({ label: "New crate inside…", fn: () => newCrate("crate", c.id) });
     items.push({ label: "New folder inside…", fn: () => newCrate("folder", c.id) });
   }
-  if (c.kind === "spotify") items.push({ label: "↻ Re-sync from Spotify", fn: () => emit("resync", c.id) });
+  if (c.kind === "spotify") items.push({ label: "↻ Re-sync crate", fn: () => emit("resync", c.id) });
   items.push({ label: "Export as folder…", fn: () => exportCrateFolder(c) });
   items.push({ label: c.kind === "folder" ? "Hide folder" : "Hide crate", fn: () => hideCrate(c, true) });
   items.push("-", { label: c.kind === "folder" ? "Delete folder…" : "Delete crate…", danger: true, fn: () => deleteCrate(c) });

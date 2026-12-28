@@ -459,7 +459,7 @@ function showImportResult(r) {
 
 export async function resyncCrate(crateId, force = false) {
   const c = findCrate(crateId);
-  const close = toast(`Re-syncing “${c?.name}” from Spotify…`, { timeout: 0 });
+  const close = toast(`Re-syncing “${c?.name}”…`, { timeout: 0 });
   try {
     const r = await post(`/api/crates/${crateId}/resync${force === true ? "?force=true" : ""}`);
     close();
@@ -490,7 +490,7 @@ export async function resyncAll() {
   if (!sp.client_id_set || !sp.connected) return openSpotifyImport();
   const crates = flatCrates().filter((c) => c.spotify_playlist_id);
   if (!crates.length) {
-    toast("No Spotify crates yet — import a playlist first.", { type: "info" });
+    toast("No crates to re-sync yet — import a playlist first.", { type: "info" });
     return;
   }
   resyncing = true;
