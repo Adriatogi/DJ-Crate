@@ -58,19 +58,28 @@ export async function exportRekordboxNow() {
   return r;
 }
 
-// Which libraries go in the Rekordbox file (all ticked unless you untick one).
+// Which libraries go in the Rekordbox file (all ticked unless you untick one): one row each, like picking playlists.
 function libraryTicks(libs) {
   if (libs.length < 2) return null;
   return h("div", { class: "field" }, h("label", {}, "Libraries in the file"),
-    libs.map((l) => {
-      const box = h("input", { type: "checkbox", class: "sel", checked: l.included, disabled: !l.exists });
-      box.addEventListener("change", async () => {
-        try { await put("/api/rekordbox/libraries", { path: l.path, included: box.checked }); emit("poll"); }
-        catch (e) { errorToast(e); box.checked = !box.checked; }
-      });
-      return h("label", { class: "row gap", style: { cursor: "pointer" }, title: l.path }, box, l.name,
-        l.exists ? null : h("span", { class: "muted small" }, " (not found: drive unplugged?)"));
-    }));
+    h("div", { class: "list" }, libs.map((l) => {
+      const box = h("input", { type: "checkbox", class: "sel", checked: l.included, disabled: !l.exists, tabindex: -1,
+        style: { pointerEvents: "none", flex: "none" } });
+      const row = h("div", {
+        class: `item${l.included ? " selected" : ""}${l.exists ? "" : " disabled"}`, title: l.path,
+        onclick: async () => {
+          if (!l.exists) return;
+          const on = !box.checked;
+          box.checked = on;
+          row.classList.toggle("selected", on);
+          try { await put("/api/rekordbox/libraries", { path: l.path, included: on }); l.included = on; emit("poll"); }
+          catch (e) { errorToast(e); box.checked = !on; row.classList.toggle("selected", !on); }
+        },
+      }, box, h("div", { class: "grow" },
+        h("div", { class: "t-title" }, l.name),
+        h("div", { class: "t-sub" }, l.exists ? l.path.replace(/^\/Users\/[^/]+/, "~") : "not found (drive unplugged?)")));
+      return row;
+    })));
 }
 
 async function rekordboxPane(pane, m) {
