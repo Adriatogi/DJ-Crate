@@ -237,13 +237,23 @@ function renderProgress(s) {
 
 // ------------------------------------------------ status strip & banners
 
+// The open library, right of the tabs: its name and folder, plain text. Click (or hover: "Change library") to switch.
+function renderLibName(lib) {
+  const el = document.getElementById("lib-name");
+  if (!el) return;
+  el.onclick = switchLibrary;
+  el.title = lib.path ? `Change library\n${lib.path}` : "Change library";
+  el.classList.toggle("read-only", !!lib.read_only);
+  fill(el,
+    h("span", { class: "lib-name-text" }, lib.status === "ok" ? `${lib.name || "Library"}${lib.read_only ? " (read-only)" : ""}` : "No library open"),
+    lib.status === "ok" && lib.path ? h("span", { class: "lib-pill-path" }, shortPath(lib.path)) : null);
+}
+
 function renderStrip(s) {
+  renderLibName(s.library);
   const sp = s.spotify;
-  const lib = s.library;
   const spDot = sp.connected ? "ok" : sp.client_id_set ? "off" : "off";
   const spText = sp.connected ? "Spotify connected" : sp.client_id_set ? "Spotify disconnected" : "Spotify not set up";
-  const libDot = lib.status === "ok" ? (lib.read_only ? "warn" : "ok") : "bad";
-  const libText = lib.status === "ok" ? `${lib.name || "Library"}${lib.read_only ? " (read-only)" : ""}` : "No library open";
   const toolsOk = s.tools.ffmpeg && s.tools.ytdlp && s.tools.js && !s.queue.outdated;
   const toolsText = !s.tools.ffmpeg ? "ffmpeg missing" : !s.tools.ytdlp ? "yt-dlp broken" : s.queue.outdated ? "yt-dlp needs update"
     : !s.tools.js ? "JS runtime missing" : "Downloader OK";
@@ -252,8 +262,6 @@ function renderStrip(s) {
       h("span", { class: `dot ${spDot}` }), spText),
     h("span", { class: "pill clickable", title: s.genius?.configured ? "Used by Find samples on song boards" : "Click to set up (free) for Find samples", onclick: () => showTab("settings") },
       h("span", { class: `dot ${s.genius?.configured ? "ok" : "off"}` }), s.genius?.configured ? "Genius connected" : "Genius not set up"),
-    h("span", { class: "pill clickable lib-pill", title: `${lib.path || ""}\nClick to switch library`, onclick: switchLibrary },
-      h("span", { class: `dot ${libDot}` }), libText, lib.status === "ok" && lib.path ? h("span", { class: "lib-pill-path" }, shortPath(lib.path)) : null),
     h("span", { class: "pill clickable", title: `ffmpeg ${s.tools.ffmpeg ? "found" : "missing"} · yt-dlp ${s.tools.ytdlp || "?"} · JS runtime ${s.tools.js || "missing"}`, onclick: () => showTab("settings") },
       h("span", { class: `dot ${toolsOk ? "ok" : "warn"}` }), toolsText),
   );

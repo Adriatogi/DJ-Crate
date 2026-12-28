@@ -733,3 +733,10 @@ button.nav-item { width: 100%; background: none; border: 0; color: inherit; font
 .export-section h4 { margin: 0 0 8px; font-size: 13px; }
 .export-section p { margin: 6px 0; }
 .export-opt { cursor: pointer; margin: 6px 0; }
+
+/* The open library, right of the tabs: plain text, click to change library */
+.lib-name { background: none; border: 0; padding: 4px 6px; margin-left: 6px; cursor: pointer; color: var(--text); font: inherit; font-size: 13px;
+  display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; min-width: 0; }
+.lib-name .lib-name-text { font-weight: 600; }
+.lib-name:hover .lib-name-text { text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.lib-name.read-only .lib-name-text { color: var(--yellow); }
