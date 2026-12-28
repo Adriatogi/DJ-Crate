@@ -42,7 +42,7 @@ function steps(s) {
     {
       done: ob.playlists > 0, title: "Import a playlist",
       text: "It becomes a crate with every song's title, artists, cover and length.",
-      actions: [["Import", () => { emit("show-tab", "crates"); emit("import-spotify"); }, true]],
+      actions: [["Import", () => { emit("show-tab", "crates"); emit("import-spotify", "spotify"); }, true]],
     },
     {
       done: ob.linked > 0, title: "Pick the YouTube links",

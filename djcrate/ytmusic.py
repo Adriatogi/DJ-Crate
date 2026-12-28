@@ -178,7 +178,8 @@ class Client:
                 r = self.http.post(f"{BASE}/{endpoint}?prettyPrint=false", json={"context": CONTEXT, **body})
             except httpx.HTTPError as e:
                 raise YTMError(str(e))
-        if r.status_code == 429 or r.status_code >= 500:
+        if r.status_code in (403, 429) or r.status_code >= 500:
+            # Pushing back (403 is how it often rate-limits): try later, and never save this as an answer.
             raise YTMError(f"YouTube Music answered {r.status_code}")
         if r.status_code >= 400:
             return {}
@@ -191,7 +192,12 @@ class Client:
         return parse_video(self.post("next", {"videoId": vid, "isAudioOnly": True}), vid)
 
     def search_songs(self, query: str) -> list[dict]:
-        return parse_search(self.post("search", {"query": query, "params": SONGS_FILTER}))
+        data = self.post("search", {"query": query, "params": SONGS_FILTER})
+        if not data:
+            # An error or an unreadable answer, not "no songs": a real empty search still has its page around it.
+            # Saving it as no results would mark songs "no explicit version" for good.
+            raise YTMError("YouTube Music gave no usable answer")
+        return parse_search(data)
 
 
 _client: Client | None = None

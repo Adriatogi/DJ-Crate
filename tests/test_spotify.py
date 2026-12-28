@@ -169,3 +169,59 @@ def test_logins_are_separate_per_library_and_old_login_is_adopted():
     assert spotify.load_tokens(CID, "libB")["access_token"] == "b"
     spotify.clear_tokens(CID, "libB")
     assert spotify.load_tokens(CID, "libB") is None and spotify.load_tokens(CID, "libA") is not None
+
+
+def test_import_rechecks_inside_the_transaction(client, lib, monkeypatch):
+    """The same playlist imported twice at once (double click, two windows) stays one crate."""
+    from djcrate import api
+    conn = lib.conn()
+    db.set_setting(conn, "spotify_client_id", CID)
+    tokens()
+    pid = "eeeeeeeeeeeeeeeeeeeeee"
+    songs = [{"spotify_id": f"s{i}", "title": f"Song {i}", "artists": "A"} for i in range(2)]
+    payload = {"playlist_id": pid, "name": "Twice", "tracks": songs, "skipped": []}
+
+    def fetch_while_another_import_finishes(c, ref):
+        other = lib.conn()
+        with db.tx(other):
+            api._create_crate(other, "Twice", "spotify", None, pid)
+        other.close()
+        return payload
+    monkeypatch.setattr(spotify, "fetch_playlist", fetch_while_another_import_finishes)
+    r = client.post("/api/spotify/import", json={"ref": pid}).json()
+    assert r["already_imported"] and r["added"] == 2
+    assert conn.execute("SELECT count(*) FROM crates WHERE spotify_playlist_id = ?", (pid,)).fetchone()[0] == 1
+
+
+def test_resync_holds_back_when_most_songs_seem_gone(client, lib, monkeypatch):
+    conn = lib.conn()
+    db.set_setting(conn, "spotify_client_id", CID)
+    tokens()
+    songs = [{"spotify_id": f"s{i}", "title": f"Song {i}", "artists": "A"} for i in range(4)]
+    payload = {"playlist_id": "ffffffffffffffffffffff", "name": "Safe", "tracks": songs, "skipped": []}
+    monkeypatch.setattr(spotify, "fetch_playlist", lambda c, ref: payload)
+    crate = client.post("/api/spotify/import", json={"ref": payload["playlist_id"]}).json()["crate_id"]
+    in_crate = lambda: len(client.get(f"/api/tracks?view=crate:{crate}").json()["tracks"])
+    # Spotify sends nothing: nothing flagged or trashed, a warning instead
+    payload["tracks"] = []
+    r = client.post(f"/api/crates/{crate}/resync").json()
+    assert (r["removed"], r["trashed"], r["held_back"]) == (0, 0, 4) and "nothing was removed" in r["warning"]
+    assert in_crate() == 4 and not client.get("/api/tracks?view=smart:trash").json()["tracks"]
+    # More than half gone (3 of 4): held back too, but new songs still come in
+    payload["tracks"] = songs[:1] + [{"spotify_id": "s9", "title": "New", "artists": "A"}]
+    r = client.post(f"/api/crates/{crate}/resync").json()
+    assert (r["added"], r["removed"], r["held_back"]) == (1, 0, 3) and in_crate() == 5
+    # Half or fewer: removed as usual (no warning)
+    payload["tracks"] = songs[:2] + [{"spotify_id": "s9", "title": "New", "artists": "A"}]
+    r = client.post(f"/api/crates/{crate}/resync").json()
+    assert r["removed"] == 2 and "warning" not in r
+    # You confirm: force removes even when it's most of them
+    payload["tracks"] = []
+    r = client.post(f"/api/crates/{crate}/resync?force=true").json()
+    assert r["removed"] == 3 and "warning" not in r and in_crate() == 0
+
+
+def test_retry_after_accepts_seconds_or_a_date():
+    assert spotify._retry_after("3") == 3
+    assert spotify._retry_after("Wed, 21 Oct 2015 07:28:00 GMT") == 0      # a date in the past: no wait
+    assert spotify._retry_after("soon") == 5 and spotify._retry_after(None) == 5

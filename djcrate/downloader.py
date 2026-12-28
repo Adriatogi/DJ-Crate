@@ -30,6 +30,12 @@ MP3_BITRATE = "192k"
 MP3_LOWPASS_HZ = "17000"
 MIN_FREE_BYTES = 200 * 1024 * 1024
 RETRY_DELAYS = [5, 30, 120]
+# When YouTube rate-limits one download the whole queue waits (more downloads only make it worse),
+# a little longer each time it happens again; a successful download resets it.
+RATE_LIMIT_PAUSES = [60, 300, 900, 1800]
+# Disk full / ffmpeg missing mid-download, although the checks before it said fine: put the job back
+# this many times, then fail it instead of retrying forever.
+REQUEUE_LIMIT = 3
 ACTIVE_STATUSES = ("queued", "running", "interrupted")
 
 ALLOWED_HOSTS = re.compile(
@@ -64,14 +70,17 @@ _PATTERNS: list[tuple[str, tuple[str, ...]]] = [
     ("rate_limited", ("http error 429", "too many requests", "rate-limited", "rate limited")),
     ("needs_cookies", (
         "sign in to confirm your age", "age-restricted", "confirm you're not a bot", "confirm you’re not a bot",
-        "use --cookies", "cookies-from-browser", "login required", "this video may be inappropriate",
+        "this video may be inappropriate",
     )),
+    # Before the generic cookie hints: yt-dlp adds "Use --cookies-from-browser" to private and
+    # members-only videos too, but signing in doesn't help with those.
     ("unavailable", (
         "video unavailable", "private video", "has been removed", "no longer available", "not available in your country",
         "blocked it in your country", "account associated with this video has been terminated", "this video is unavailable",
         "members-only", "join this channel", "http error 404", "this track is not available", "premieres in",
         "this live event will begin",
     )),
+    ("needs_cookies", ("use --cookies", "cookies-from-browser", "login required")),
     # YouTube handed out no audio formats. Usually not an old yt-dlp: browser cookies (YouTube serves
     # signed-in sessions differently) or a missing JavaScript runtime. See _no_formats_message.
     ("no_formats", ("requested format is not available",)),
@@ -83,7 +92,7 @@ _PATTERNS: list[tuple[str, tuple[str, ...]]] = [
     ("forbidden", ("http error 403",)),
     ("transient", (
         "timed out", "timeout", "connection reset", "temporary failure in name resolution", "nodename nor servname",
-        "network is unreachable", "http error 5", "http error 429", "too many requests", "remote end closed",
+        "network is unreachable", "http error 5", "remote end closed",
         "incompleteread", "connection refused", "connection aborted", "errno 54", "errno 61", "errno 60",
         "ssl:", "unable to download webpage", "got error",
     )),
@@ -133,8 +142,16 @@ def _error_detail(lines: list[str]) -> str:
     return (errs[-1] if errs else (lines[-1].strip() if lines else "")).replace("ERROR: ", "")
 
 
+class _LibraryChanged(Exception):
+    pass
+
+
 class _Cancelled(Exception):
     pass
+
+
+class _Stale(Exception):
+    """The library was switched (or reopened) while this job ran: drop it, write nothing anywhere."""
 
 
 class _Requeue(Exception):
@@ -152,8 +169,11 @@ class DownloadManager:
         self.paused_reason: str | None = None
         self.cancelled: set[int] = set()
         self.procs: dict[int, subprocess.Popen] = {}
-        self.threads: list[threading.Thread] = []
         self._claim_lock = threading.Lock()
+        self._gens: dict[int, int] = {}        # job id -> state.generation when it was claimed
+        self._requeues: dict[int, int] = {}    # job id -> times put back for disk_full / ffmpeg_missing
+        self.rate_limited_until = 0.0          # queue-wide pause after YouTube rate-limits a download
+        self.rate_limit_strikes = 0            # rate limits in a row (grows the pause); reset by a success
         self.batch_start_id: int | None = None   # first job of the current run of downloads (for the overall progress bar)
         self.last_batch: dict | None = None      # how the last run ended: {total, done, failed, at}
         self.batch_old_ids: set[int] = set()     # older jobs retried during this run (ids below batch_start_id)
@@ -162,9 +182,7 @@ class DownloadManager:
 
     def start(self):
         for i in range(WORKERS):
-            t = threading.Thread(target=self._loop, name=f"download-{i + 1}", daemon=True)
-            t.start()
-            self.threads.append(t)
+            threading.Thread(target=self._loop, name=f"download-{i + 1}", daemon=True).start()
 
     def stop(self):
         self.stopping = True
@@ -175,6 +193,15 @@ class DownloadManager:
     def wake(self):
         with self.cond:
             self.cond.notify_all()
+
+    def reset_for_library(self):
+        """Call when another library opens: forget the old one's progress counters and pause.
+        (The rate-limit pause stays: that's about YouTube, not the library.)"""
+        self.batch_start_id = None
+        self.batch_old_ids = set()
+        self.last_batch = None
+        self.paused_reason = None
+        self._requeues.clear()
 
     # ------------------------------------------------------------ overall progress
 
@@ -305,10 +332,13 @@ class DownloadManager:
     def dismiss(self, conn, job_id: int) -> None:
         conn.execute("UPDATE jobs SET status = 'dismissed' WHERE id = ? AND status = 'failed'", (job_id,))
 
-    def _reset_track_status(self, conn, track_id: int) -> None:
+    def _has_file(self, conn, track_id: int) -> bool:
         t = conn.execute("SELECT file_rel_path FROM tracks WHERE id = ?", (track_id,)).fetchone()
-        has_file = bool(t and t["file_rel_path"] and self.state.abs_path(t["file_rel_path"]).is_file())
-        conn.execute("UPDATE tracks SET download_status = ? WHERE id = ?", ("done" if has_file else "none", track_id))
+        return bool(t and t["file_rel_path"] and self.state.abs_path(t["file_rel_path"]).is_file())
+
+    def _reset_track_status(self, conn, track_id: int) -> None:
+        conn.execute("UPDATE tracks SET download_status = ? WHERE id = ?",
+                     ("done" if self._has_file(conn, track_id) else "none", track_id))
 
     # ------------------------------------------------------------ worker
 
@@ -328,12 +358,16 @@ class DownloadManager:
 
     def _claim(self):
         with self._claim_lock:
+            gen = self.state.generation
             conn = self.state.conn()
             try:
                 job = conn.execute(
                     "SELECT * FROM jobs WHERE status = 'queued' AND next_attempt_at <= ? ORDER BY id LIMIT 1", (time.time(),)
                 ).fetchone()
                 if not job:
+                    return None
+                if time.time() < self.rate_limited_until:
+                    self.paused_reason = "rate_limited"
                     return None
                 problem = self._environment_problem()
                 if problem != self.paused_reason:
@@ -342,13 +376,22 @@ class DownloadManager:
                     elif self.paused_reason:
                         log.info("Download queue resumed")
                 self.paused_reason = problem
-                if problem:
+                if problem or self.state.generation != gen:
                     return None
-                with db.tx(conn):
-                    conn.execute(
-                        "UPDATE jobs SET status = 'running', progress = 0, stage = 'starting', updated_at = datetime('now') WHERE id = ?",
-                        (job["id"],))
-                    conn.execute("UPDATE tracks SET download_status = 'downloading' WHERE id = ?", (job["track_id"],))
+                try:
+                    with db.tx(conn):
+                        # Only if it's still queued: Cancel may have won while the checks above ran.
+                        cur = conn.execute(
+                            "UPDATE jobs SET status = 'running', progress = 0, stage = 'starting', updated_at = datetime('now') "
+                            "WHERE id = ? AND status = 'queued'", (job["id"],))
+                        if not cur.rowcount:
+                            return None
+                        conn.execute("UPDATE tracks SET download_status = 'downloading' WHERE id = ?", (job["track_id"],))
+                        if self.state.generation != gen:
+                            raise _LibraryChanged   # reopened meanwhile: roll back, so the job stays queued
+                except _LibraryChanged:
+                    return None
+                self._gens[job["id"]] = gen
                 return dict(job)
             finally:
                 conn.close()
@@ -368,7 +411,20 @@ class DownloadManager:
             except Exception:
                 log.exception("Download worker error")
 
+    def _stale(self, job_id: int) -> bool:
+        """Has another library opened (or this one reopened) since the job was claimed?"""
+        gen = self._gens.get(job_id)
+        return gen is not None and gen != self.state.generation
+
+    def _check_stale(self, job_id: int) -> None:
+        if self._stale(job_id):
+            proc = self.procs.get(job_id)
+            if proc and proc.poll() is None:
+                proc.terminate()
+            raise _Stale()
+
     def _set_job(self, job_id: int, **fields):
+        self._check_stale(job_id)
         conn = self.state.conn()
         try:
             sets = ", ".join(f"{k} = ?" for k in fields)
@@ -418,7 +474,11 @@ class DownloadManager:
                 tmp.mkdir(parents=True)
                 mp3 = self._fetch(job_id, url, tmp, "")
             self._finish(job, track, mp3)
+        except _Stale:
+            log.info("Job %s dropped: the library changed while it ran", job_id)
         except _Cancelled:
+            if self._stale(job_id):
+                return
             log.info("Job %s cancelled", job_id)
             conn = self.state.conn()
             try:
@@ -428,6 +488,14 @@ class DownloadManager:
             finally:
                 conn.close()
         except _Requeue as rq:
+            if self._stale(job_id):
+                return
+            n = self._requeues[job_id] = self._requeues.get(job_id, 0) + 1
+            if rq.reason in ("disk_full", "ffmpeg_missing") and n > REQUEUE_LIMIT:
+                # The checks before each try keep saying fine but the download keeps hitting it: stop.
+                self._requeues.pop(job_id, None)
+                self._fail(job, rq.reason, rq.reason)
+                return
             self.paused_reason = rq.reason
             self._set_job(job_id, status="queued", stage="", progress=0, next_attempt_at=time.time() + 10)
             conn = self.state.conn()
@@ -448,6 +516,7 @@ class DownloadManager:
         finally:
             self.cancelled.discard(job_id)
             self.procs.pop(job_id, None)
+            self._gens.pop(job_id, None)
             shutil.rmtree(tmp, ignore_errors=True)
 
     def _fetch(self, job_id: int, url: str, tmp: Path, cookies: str) -> Path:
@@ -471,17 +540,29 @@ class DownloadManager:
             proc.terminate()
         lines: list[str] = []
         last_update = 0.0
-        self._set_job(job_id, stage="downloading")
-        for line in proc.stdout:
-            if line.startswith("DJPROG"):
-                m = re.search(r"([\d.]+)%", line)
-                if m and time.time() - last_update > 0.5:
-                    last_update = time.time()
-                    self._set_job(job_id, progress=float(m.group(1)) / 100)
-                continue
-            lines.append(line.rstrip())
-            lines = lines[-40:]
-        rc = proc.wait()
+        try:
+            self._set_job(job_id, stage="downloading")
+            for line in proc.stdout:
+                if line.startswith("DJPROG"):
+                    m = re.search(r"([\d.]+)%", line)
+                    if m and time.time() - last_update > 0.5:
+                        last_update = time.time()
+                        self._set_job(job_id, progress=float(m.group(1)) / 100)
+                    continue
+                lines.append(line.rstrip())
+                lines = lines[-40:]
+            rc = proc.wait()
+        finally:
+            # Reading stopped early (an error, or the library changed): don't leave yt-dlp running.
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            if proc.stdout:
+                proc.stdout.close()
         if job_id in self.cancelled:
             raise _Cancelled()
         if rc != 0:
@@ -505,6 +586,7 @@ class DownloadManager:
         out, _ = proc.communicate()
         if job_id in self.cancelled:
             raise _Cancelled()
+        self._check_stale(job_id)
         if proc.returncode != 0:
             code = classify_error(out)
             if code == "disk_full":
@@ -533,20 +615,24 @@ class DownloadManager:
 
         if not self.state.library_reachable():
             raise _Requeue("library_missing")
+        self._check_stale(job_id)
         old = self.state.abs_path(track.get("file_rel_path"))
         if old and tags.kind_of(old) not in (None, "mp3"):
             # Downloading over an AIFF/WAV: never put MP3 audio in a .aiff, and never throw the lossless
             # file away. It moves to Originals/ and the download sits next to it as an .mp3.
-            dest = library.unique_path(old.parent, old.stem, ".mp3")
+            dest = self._free_path(old.parent, old.stem, ".mp3", track["id"])
+            self._check_stale(job_id)
             if old.exists():
                 library.keep_original(self.state, old)
-        elif old:
+        elif old and not self._used_by_other(old, track["id"]):
             # Re-download keeps the same path on purpose: Rekordbox keeps its link to the file.
             dest = old
+            self._check_stale(job_id)
             if old.exists():
                 library.trash(old)
         else:
-            dest = library.unique_path(self.state.library, library.safe_filename(track["title"], track["artists"]))
+            dest = self._free_path(self.state.library, library.safe_filename(track["title"], track["artists"]), ".mp3", track["id"])
+        self._check_stale(job_id)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(mp3), dest)
 
@@ -567,7 +653,27 @@ class DownloadManager:
                 conn.execute("UPDATE jobs SET status = 'done', progress = 1, stage = '', updated_at = datetime('now') WHERE id = ?", (job_id,))
         finally:
             conn.close()
+        self.rate_limit_strikes = 0   # YouTube is letting downloads through again
+        self._requeues.pop(job_id, None)
         log.info("Job %s: saved %s", job_id, dest.name)
+
+    def _used_by_other(self, path: Path, track_id: int) -> bool:
+        """Is this file another song's (in the database), even if it isn't on disk right now?"""
+        conn = self.state.conn()
+        try:
+            return conn.execute("SELECT 1 FROM tracks WHERE file_rel_path = ? AND id <> ? LIMIT 1",
+                                (self.state.rel_path(path), track_id)).fetchone() is not None
+        finally:
+            conn.close()
+
+    def _free_path(self, folder: Path, stem: str, ext: str, track_id: int) -> Path:
+        """Like library.unique_path, but also skips names another song already points at
+        (its file may be missing right now; it would be overwritten or trashed later)."""
+        candidate, n = folder / f"{stem}{ext}", 2
+        while candidate.exists() or self._used_by_other(candidate, track_id):
+            candidate = folder / f"{stem} ({n}){ext}"
+            n += 1
+        return candidate
 
     def _cover(self, url: str | None) -> tuple[bytes | None, str]:
         if not url:
@@ -580,7 +686,22 @@ class DownloadManager:
             log.warning("Cover art fetch failed (%s); saving without artwork", e)
             return None, "image/jpeg"
 
+    def _rate_limited(self) -> None:
+        """Pause the whole queue: every other download would hit the same limit."""
+        if time.time() < self.rate_limited_until:
+            return   # already paused (the other worker hit it too)
+        pause = RATE_LIMIT_PAUSES[min(self.rate_limit_strikes, len(RATE_LIMIT_PAUSES) - 1)]
+        self.rate_limit_strikes += 1
+        self.rate_limited_until = time.time() + pause
+        self.paused_reason = "rate_limited"
+        log.warning("Download queue paused for %ss: YouTube is rate-limiting", pause)
+        threading.Timer(pause + 0.5, self.wake).start()
+
     def _fail(self, job: dict, code: str, detail: str, message: str | None = None, output: str | None = None):
+        if self._stale(job["id"]):
+            return
+        if code == "rate_limited":
+            self._rate_limited()
         attempts = job["attempts"] + 1
         retryable = code in ("transient", "forbidden", "rate_limited") and attempts <= len(RETRY_DELAYS)
         if code == "forbidden" and not retryable:
@@ -590,6 +711,8 @@ class DownloadManager:
             with db.tx(conn):
                 if retryable:
                     delay = RETRY_DELAYS[attempts - 1]
+                    if code == "rate_limited":   # not before the whole queue resumes
+                        delay = max(delay, int(self.rate_limited_until - time.time()) + 1)
                     log.info("Job %s: %s, retry %d in %ss", job["id"], code, attempts, delay)
                     conn.execute(
                         "UPDATE jobs SET status = 'queued', attempts = ?, next_attempt_at = ?, error_code = ?, error_msg = ?, "
@@ -606,16 +729,14 @@ class DownloadManager:
                         "updated_at = datetime('now') WHERE id = ?",
                         (attempts, code, msg, output or detail or None, job["id"]),
                     )
-                    t = conn.execute("SELECT file_rel_path FROM tracks WHERE id = ?", (job["track_id"],)).fetchone()
-                    has_file = bool(t and t["file_rel_path"] and self.state.abs_path(t["file_rel_path"]).is_file())
                     conn.execute(
                         "UPDATE tracks SET download_status = ?, error_code = ?, error_msg = ? WHERE id = ?",
-                        ("done" if has_file else "error", code, msg, job["track_id"]),
+                        ("done" if self._has_file(conn, job["track_id"]) else "error", code, msg, job["track_id"]),
                     )
         finally:
             conn.close()
         if retryable:
-            threading.Timer(RETRY_DELAYS[attempts - 1] + 0.5, self.wake).start()
+            threading.Timer(delay + 0.5, self.wake).start()
 
 
 class _Failure(Exception):

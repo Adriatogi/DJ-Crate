@@ -5,6 +5,7 @@ import datetime as dt
 import json
 import logging
 import os
+import shutil
 import threading
 import time
 import traceback
@@ -16,11 +17,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, artists, autofill, backup, cleancheck, config, cookies, edits, trash, cutting, db, genius, libraries, library, rekordbox, setboard, spotify, tags, tools, updates, yt_search, ytmusic
-from .config import DEFAULT_LIBRARY, LOG_DIR, get_port, update_config
+from . import __version__, artists, autofill, backup, cleancheck, config, cookies, edits, exchange, trash, cutting, db, genius, libraries, library, rekordbox, setboard, spotify, tags, tools, updates, yt_search, ytmusic
+from .config import LOG_DIR, get_port, update_config
 from .downloader import DownloadManager, valid_link
 from .errors import AppError
-from .state import state
+from .state import DJ_DIR_NAME, state
 
 log = logging.getLogger("djcrate.api")
 
@@ -31,14 +32,29 @@ app = FastAPI(title="DJ Crate", docs_url=None, redoc_url=None)
 downloads = DownloadManager(state)
 search_ahead = yt_search.Prefetcher(state)
 clean_checker = cleancheck.Checker(state)
-auto_filler = autofill.AutoFiller(state, on_fill=lambda: clean_checker.wake())
+def _autofill_done():
+    clean_checker.wake()     # catch up on the songs it just filled
+    search_ahead.wake()
+
+
+auto_filler = autofill.AutoFiller(state, on_fill=lambda: clean_checker.wake(), on_done=_autofill_done)
+# While Auto-fill runs, it's the only thing searching YouTube: fewer "YouTube is busy" pauses.
+clean_checker.hold = auto_filler.running
+search_ahead.hold = auto_filler.running
 edits_watcher = edits.EditsWatcher(state)
 hooks: dict[str, Any] = {"focus": None}
 
 # Routes that must keep working in read-only mode / without a library.
 READ_ONLY_ALLOWED = (
-    "/api/library/", "/api/reveal", "/api/pick", "/api/rekordbox/export/reveal", "/api/open_url", "/api/focus", "/api/tools/", "/api/spotify/login",
-    "/api/spotify/cancel_login", "/api/spotify/logout", "/api/backup/export", "/api/errors/clear",
+    # Opening, switching and taking over only: restore, rescan, relocate and import change the library.
+    "/api/library/choose", "/api/library/new", "/api/library/forget", "/api/library/prefs",
+    "/api/library/switch", "/api/library/retry", "/api/library/take_over", "/api/library/open_read_only",
+    "/api/library/auto_relocate/preview", "/api/files/peek", "/api/reveal",
+    # Exports only read the library (they write outside it).
+    "/api/export/", "/api/export_folder", "/api/export_library",
+    # Opening a DJ Crate file: the review only reads; making a new library from it is fine (adding refuses below).
+    "/api/import/djcrate/plan", "/api/import/djcrate/apply", "/api/pick", "/api/rekordbox/export/reveal", "/api/open_url", "/api/focus", "/api/tools/", "/api/spotify/login",
+    "/api/spotify/cancel_login", "/api/spotify/logout", "/api/errors/clear",
 )
 
 
@@ -106,10 +122,11 @@ def focus():
 @app.get("/api/status")
 def status():
     spotify.check_login_timeout()
+    state.check_taken_over()
     lib = {
         "status": state.status, "path": str(state.library) if state.library else None, "error": state.error,
         "read_only": state.read_only, "lock_info": state.lock_info, "host": state.host,
-        "default_path": str(DEFAULT_LIBRARY), "name": None, "ask_on_launch": libraries.ask_on_launch(),
+        "name": None, "ask_on_launch": libraries.ask_on_launch(),
     }
     if state.status == "ok" and not state.library_reachable():
         state.status = lib["status"] = "library_missing"
@@ -218,6 +235,11 @@ def _on_library_opened():
     genius._configured.clear()
     spotify._me_cache.clear()
     spotify.cancel_login()
+    # Background work belongs to the library it started in.
+    downloads.reset_for_library()
+    auto_filler.reset()
+    search_ahead.reset()
+    clean_checker.reset()
 
 
 state.on_opened.append(_on_library_opened)
@@ -244,13 +266,6 @@ def choose_library(body: PathBody):
     if not p.is_dir():
         raise AppError("not_a_folder", "Pick a folder, not a file.")
     state.open(p)
-    return status()
-
-
-@app.post("/api/library/default")
-def default_library():
-    DEFAULT_LIBRARY.mkdir(parents=True, exist_ok=True)
-    state.open(DEFAULT_LIBRARY)
     return status()
 
 
@@ -295,18 +310,36 @@ def library_prefs(body: LibraryPrefs):
     return {"ask_on_launch": libraries.ask_on_launch()}
 
 
+class SwitchBody(BaseModel):
+    path: str | None = None   # open this library right away; none = back to the library picker
+
+
 @app.post("/api/library/switch")
-def switch_library():
-    if state.status == "ok":
-        conn = state.conn()
-        try:
-            busy = conn.execute("SELECT count(*) FROM jobs WHERE status IN ('running', 'queued')").fetchone()[0]
-        finally:
-            conn.close()
-        if busy:
-            raise AppError("busy", f"{busy} download{'s are' if busy != 1 else ' is'} in progress. Let them finish (or Cancel all in Activity), then switch.")
-    state.close()
-    _on_library_opened()
+def switch_library(body: SwitchBody | None = None):
+    """Leave this library. Queued downloads stay queued in it and carry on when you come back;
+    only a download that is running right now blocks (it's writing into this library)."""
+    target = Path(body.path).expanduser() if body and body.path else None
+    if target is not None and not (target / DJ_DIR_NAME).is_dir():
+        raise AppError("not_found", "That library folder isn't there anymore (is its drive plugged in?).")
+    # Holding the claim lock: no worker can start a download between this check and the switch.
+    if target is not None and state.status == "ok" and target.resolve() == state.library.resolve():
+        return status()   # already open
+    with downloads._claim_lock:
+        if state.status == "ok":
+            conn = state.conn()
+            try:
+                running = conn.execute("SELECT count(*) FROM jobs WHERE status = 'running'").fetchone()[0]
+            finally:
+                conn.close()
+            if running:
+                raise AppError("busy", f"{running} download{'s are' if running != 1 else ' is'} running right now. Let "
+                               f"{'them' if running != 1 else 'it'} finish (or Cancel all in Activity), then switch. "
+                               "Queued downloads are fine: they wait in this library.")
+        state.close()
+    if target is not None:
+        state.open(target)     # runs _on_library_opened
+    else:
+        _on_library_opened()
     return status()
 
 
@@ -331,8 +364,13 @@ def open_read_only():
 
 @app.post("/api/library/restore")
 def restore(body: NameBody):
-    backup.restore_backup(state, body.name)
-    state.open(state.library)
+    # Closed first, so no background worker has the database open while it's swapped.
+    with downloads._claim_lock:
+        state.close()
+    try:
+        backup.restore_backup(state, body.name)
+    finally:
+        state.open(state.library)
     return status()
 
 
@@ -383,7 +421,8 @@ def auto_relocate_apply(body: ApplyBody, conn=Depends(get_conn)):
 
 class ImportFolderBody(BaseModel):
     path: str
-    parent_id: int | None = None
+    parent_id: int | None = None   # where the new crate goes
+    crate_id: int | None = None    # or: add the songs to this crate instead of making one
 
 
 @app.post("/api/library/import_folder")
@@ -393,7 +432,7 @@ def import_folder(body: ImportFolderBody, conn=Depends(get_conn)):
         result = library.import_folder(state, conn, folder)
         crate_id = None
         if result["track_ids"]:
-            crate_id = _create_crate(conn, folder.name or "Imported", "crate", body.parent_id)
+            crate_id = body.crate_id or _create_crate(conn, folder.name or "Imported", "crate", body.parent_id)
             db.add_to_crate(conn, crate_id, result["track_ids"])
     result.pop("track_ids")
     return {**result, "crate_id": crate_id}
@@ -409,7 +448,14 @@ def sidebar(conn=Depends(get_conn)):
         smart.append({"key": key, "name": label, "count": n})
     bins = [{"key": key, "name": label, "count": conn.execute(f"SELECT count(*) FROM tracks t WHERE {cond}").fetchone()[0]}
             for key, (label, cond) in db.BINS.items()]
-    crates = [dict(r) for r in conn.execute("SELECT * FROM crates ORDER BY position, id")]
+    every = [dict(r) for r in conn.execute("SELECT * FROM crates ORDER BY position, id")]
+    hidden_ids = {c["id"] for c in every if c["hidden_at"]}
+    crates = [c for c in every if not c["hidden_at"]]
+    # Hidden crates: listed under Hidden (only the top one of a hidden folder), with how many songs.
+    hidden_crates = [{"id": c["id"], "name": c["name"], "kind": c["kind"],
+                      "songs": conn.execute("SELECT count(*) FROM crate_tracks WHERE crate_id IN (%s)" % ",".join(
+                          str(i) for i in db.crate_descendants(conn, c["id"]))).fetchone()[0]}
+                     for c in every if c["hidden_at"] and c["parent_id"] not in hidden_ids]
     members: dict[int, dict[int, tuple]] = {}
     for r in conn.execute(
         "SELECT ct.crate_id, ct.track_id, t.download_status = 'done' d "
@@ -439,7 +485,7 @@ def sidebar(conn=Depends(get_conn)):
             strip(n["children"])
 
     strip(tree)
-    return {"smart": smart, "bins": bins, "tree": tree}
+    return {"smart": smart, "bins": bins, "tree": tree, "hidden_crates": hidden_crates}
 
 
 def _create_crate(conn, name: str, kind: str, parent_id: int | None, spotify_playlist_id: str | None = None) -> int:
@@ -600,6 +646,8 @@ def list_tracks(view: str = "smart:all", q: str = "", mytag: str = "", conn=Depe
             sql = (f"SELECT t.*, j.*, ct.removed_from_source, ct.position FROM crate_tracks ct JOIN tracks t ON t.id = ct.track_id "
                    f"{JOB_JOIN} WHERE ct.crate_id = ? AND ct.removed_from_source = 0 AND {db.ACTIVE}{search} ORDER BY ct.position")
             params = [crate_id, *params_search]
+        if conn.execute("SELECT hidden_at FROM crates WHERE id = ?", (crate_id,)).fetchone()[0]:
+            sql = sql.replace(db.ACTIVE, "t.trashed_at IS NULL")   # a hidden crate shows its (hidden) songs
     elif view.startswith(("artist:", "scene:")):
         kind, _, ident = view.partition(":")
         if not ident.isdigit():
@@ -622,23 +670,96 @@ def list_tracks(view: str = "smart:all", q: str = "", mytag: str = "", conn=Depe
 
 
 class NewTrack(BaseModel):
-    title: str
+    title: str = ""
     artists: str = ""
     album: str = ""
     source_url: str = ""
     crate_id: int | None = None
+    file_path: str = ""   # a file you already have (then no link is needed)
+
+
+class FileBody(BaseModel):
+    path: str
+
+
+@app.post("/api/files/peek")
+def peek_file(body: FileBody):
+    """What an audio file's own tags say, to fill in Add track."""
+    meta = library.peek_file(Path(body.path))
+    return {k: meta.get(k) for k in ("name", "title", "artists", "album", "file_duration_ms", "audio_format")}
+
+
+class DroppedFiles(BaseModel):
+    paths: list[str]
+    crate_id: int | None = None
+
+
+@app.post("/api/tracks/add_files")
+def add_files(body: DroppedFiles, conn=Depends(get_conn)):
+    """Files dragged in from Finder: each becomes a song (or is matched to one you have), in the crate if given."""
+    folders = [Path(x).expanduser() for x in body.paths if Path(x).expanduser().is_dir()]
+    files = library.audio_files_in([x for x in body.paths if not Path(x).expanduser().is_dir()])
+    added, matched, had, skipped, warnings = [], 0, 0, [], []
+    new_crates = []
+    for folder in folders:   # a whole folder: its files stay where they are (no copies of a big collection)
+        with db.tx(conn):
+            r = library.import_folder(state, conn, folder)
+            if r["track_ids"]:
+                target = body.crate_id or _create_crate(conn, folder.name or "Imported", "crate", None)
+                if not body.crate_id:
+                    new_crates.append(target)
+                db.add_to_crate(conn, target, r["track_ids"])
+        added += r["track_ids"]
+        had += r["already_known"]
+        skipped += [{"file": Path(x["file"]).name, "reason": x["reason"]} for x in r["skipped"]]
+    for p in files[:500]:
+        try:
+            r = library.add_file(state, conn, p, crate_id=body.crate_id)
+        except AppError as e:
+            skipped.append({"file": p.name, "reason": e.message})
+            continue
+        added.append(r["track"]["id"])
+        matched += r["outcome"] == "attached"
+        had += r["outcome"] == "already_had_file"
+        if r["warning"]:
+            warnings.append(f"{r['track']['title']}: {r['warning']}")
+    if not files and not folders:
+        skipped.append({"file": ", ".join(Path(x).name for x in body.paths[:3]), "reason": "Not an MP3, AIFF or WAV"})
+    return {"track_ids": added, "created": len(added) - matched - had, "attached": matched, "already_had_file": had,
+            "skipped": skipped, "warnings": warnings, "new_crates": new_crates}
+
+
+class LinkBody(BaseModel):
+    url: str
+
+
+@app.post("/api/links/peek")
+def peek_link(body: LinkBody):
+    """What a YouTube / SoundCloud / Bandcamp link says the song is, to fill in Add track."""
+    url = body.url.strip()
+    if not valid_link(url):
+        raise AppError("invalid_url", "That isn't a YouTube/SoundCloud/Bandcamp link.")
+    return yt_search.link_info(url)
 
 
 @app.post("/api/tracks")
 def add_track(body: NewTrack, conn=Depends(get_conn)):
-    title = body.title.strip()
-    if not title:
-        raise AppError("bad_title", "A song needs a title.")
+    """A song from an audio source: a file you have, or a link. Everything else is optional: an empty
+    title (and artists) comes from the file's tags or name, or from the link's video."""
+    if body.file_path.strip():
+        r = library.add_file(state, conn, Path(body.file_path.strip()), body.title, body.artists, body.album, body.crate_id)
+        return {"track": r["track"], "created": r["outcome"] == "created", "outcome": r["outcome"], "warning": r["warning"]}
     url = body.source_url.strip()
+    title, artists_text = body.title.strip(), body.artists.strip()
+    if not url and not title:
+        raise AppError("no_source", "Add a file or a link: that's where the song comes from.")
     if url and not valid_link(url):
         raise AppError("invalid_url", "That isn't a YouTube/SoundCloud/Bandcamp link.")
+    if not title:
+        info = yt_search.link_info(url)
+        title, artists_text = info["title"] or "Untitled", artists_text or info["artists"]
     with db.tx(conn):
-        tid, created = db.upsert_track(conn, {"title": title, "artists": body.artists.strip(), "album": body.album.strip(), "is_manual": 1})
+        tid, created = db.upsert_track(conn, {"title": title, "artists": artists_text, "album": body.album.strip(), "is_manual": 1})
         if created:
             artists.auto_link(conn, tid)
         if url:
@@ -862,6 +983,19 @@ def restore_tracks(body: IdsBody, conn=Depends(get_conn)):
 class HideBody(BaseModel):
     ids: list[int]
     hidden: bool = True
+
+
+class HideCrateBody(BaseModel):
+    hidden: bool = True
+
+
+@app.post("/api/crates/{crate_id}/hide")
+def hide_crate(crate_id: int, body: HideCrateBody, conn=Depends(get_conn)):
+    """Hide a crate or folder (its songs go to Hidden, unless they're also in a crate you still see), or show it."""
+    if not conn.execute("SELECT 1 FROM crates WHERE id = ?", (crate_id,)).fetchone():
+        raise AppError("not_found", "That crate doesn't exist.", 404)
+    with db.tx(conn):
+        return db.hide_crate(conn, crate_id, body.hidden)
 
 
 @app.post("/api/tracks/hide")
@@ -1154,7 +1288,16 @@ def spotify_import(body: ImportBody, conn=Depends(get_conn)):
         _on_spotify_error(e)
         raise
     with db.tx(conn):
-        crate_id = _create_crate(conn, data["name"], "spotify", body.parent_id, data["playlist_id"])
+        # Imported meanwhile (a double click, two windows): re-sync that crate instead of making a second one.
+        existing = conn.execute("SELECT * FROM crates WHERE spotify_playlist_id IN (?, ?)", (pid, data["playlist_id"])).fetchone()
+        if existing:
+            result, trashed_ids = _apply_resync(conn, existing, data, force=False)
+        else:
+            crate_id = _create_crate(conn, data["name"], "spotify", body.parent_id, data["playlist_id"])
+    if existing:
+        _cancel_downloads(conn, trashed_ids)
+        return {**result, "already_imported": True}
+    with db.tx(conn):
         ids, new = [], 0
         for meta in data["tracks"]:
             tid, created = db.upsert_track(conn, meta)
@@ -1168,7 +1311,8 @@ def spotify_import(body: ImportBody, conn=Depends(get_conn)):
 
 
 @app.post("/api/crates/{crate_id}/resync")
-def resync(crate_id: int, conn=Depends(get_conn)):
+def resync(crate_id: int, conn=Depends(get_conn), force: bool = False):
+    """force: flag the gone songs even when that's most (or all) of the crate (see _apply_resync)."""
     crate = conn.execute("SELECT * FROM crates WHERE id = ?", (crate_id,)).fetchone()
     if not crate or not crate["spotify_playlist_id"]:
         raise AppError("not_spotify", "Only crates imported from Spotify can re-sync.")
@@ -1179,30 +1323,53 @@ def resync(crate_id: int, conn=Depends(get_conn)):
         _on_spotify_error(e)
         raise
     with db.tx(conn):
-        fetched = []
-        for meta in data["tracks"]:
-            tid = db.upsert_track(conn, meta)[0]
-            artists.link_spotify(conn, tid, meta.get("artist_list") or [])   # exact IDs replace guessed links
-            fetched.append(tid)
-        artists.cleanup(conn)
-        current = {r["track_id"]: (bool(r["removed_from_source"]), bool(r["from_source"])) for r in conn.execute(
-            "SELECT track_id, removed_from_source, from_source FROM crate_tracks WHERE crate_id = ?", (crate_id,))}
-        plan = spotify.plan_resync(current, fetched)
-        db.add_to_crate(conn, crate_id, plan["add"], from_source=True)
-        for tid in plan["claim"]:
-            conn.execute("UPDATE crate_tracks SET from_source = 1 WHERE crate_id = ? AND track_id = ?", (crate_id, tid))
-        for tid in plan["removed"]:
-            conn.execute("UPDATE crate_tracks SET removed_from_source = 1 WHERE crate_id = ? AND track_id = ?", (crate_id, tid))
-        for tid in plan["restored"]:
-            conn.execute("UPDATE crate_tracks SET removed_from_source = 0 WHERE crate_id = ? AND track_id = ?", (crate_id, tid))
-        # Removed from the playlist and in no other crate: to the Trash. Back on the playlist: out of it again.
-        trashed_ids = trash.orphans(conn, plan["removed"], [crate_id])
-        trashed = trash.trash(conn, trashed_ids, {"kind": "spotify", "crate": crate["name"], "crate_id": crate_id})
-        trash.after_spotify_return(conn, crate_id, plan["restored"])
-        conn.execute("UPDATE crates SET last_synced = datetime('now') WHERE id = ?", (crate_id,))
+        result, trashed_ids = _apply_resync(conn, crate, data, force)
     _cancel_downloads(conn, trashed_ids)
-    return {"crate_id": crate_id, "name": crate["name"], "added": len(plan["add"]), "removed": len(plan["removed"]), "trashed": trashed,
-            "restored": len(plan["restored"]), "skipped": data["skipped"]}
+    return result
+
+
+def _apply_resync(conn, crate, data: dict, force: bool) -> tuple[dict, list[int]]:
+    """Bring a Spotify crate up to date with a fetched playlist (call inside a transaction).
+
+    Safety: if Spotify sent no songs for a crate that has some, or the songs gone would be more than
+    half of the crate, that looks like a Spotify hiccup rather than you emptying the playlist, so
+    nothing is flagged or trashed; the result carries a `warning` instead (re-sync with force to apply)."""
+    crate_id = crate["id"]
+    fetched = []
+    for meta in data["tracks"]:
+        tid = db.upsert_track(conn, meta)[0]
+        artists.link_spotify(conn, tid, meta.get("artist_list") or [])   # exact IDs replace guessed links
+        fetched.append(tid)
+    artists.cleanup(conn)
+    current = {r["track_id"]: (bool(r["removed_from_source"]), bool(r["from_source"])) for r in conn.execute(
+        "SELECT track_id, removed_from_source, from_source FROM crate_tracks WHERE crate_id = ?", (crate_id,))}
+    plan = spotify.plan_resync(current, fetched)
+    on_playlist = sum(1 for was_removed, src in current.values() if src and not was_removed)
+    warning, held_back = None, 0
+    if plan["removed"] and not force and (not fetched or len(plan["removed"]) * 2 > on_playlist):
+        held_back = len(plan["removed"])
+        warning = (f"Spotify sent no songs for “{crate['name']}”, so nothing was removed. If you really emptied the playlist, re-sync this crate on its own and confirm."
+                   if not fetched else
+                   f"{held_back} of {on_playlist} songs in “{crate['name']}” seem gone from Spotify. That's a lot, so nothing was removed. "
+                   "If you really took them off the playlist, re-sync this crate on its own and confirm.")
+        plan["removed"] = []
+    db.add_to_crate(conn, crate_id, plan["add"], from_source=True)
+    for tid in plan["claim"]:
+        conn.execute("UPDATE crate_tracks SET from_source = 1 WHERE crate_id = ? AND track_id = ?", (crate_id, tid))
+    for tid in plan["removed"]:
+        conn.execute("UPDATE crate_tracks SET removed_from_source = 1 WHERE crate_id = ? AND track_id = ?", (crate_id, tid))
+    for tid in plan["restored"]:
+        conn.execute("UPDATE crate_tracks SET removed_from_source = 0 WHERE crate_id = ? AND track_id = ?", (crate_id, tid))
+    # Removed from the playlist and in no other crate: to the Trash. Back on the playlist: out of it again.
+    trashed_ids = trash.orphans(conn, plan["removed"], [crate_id])
+    trashed = trash.trash(conn, trashed_ids, {"kind": "spotify", "crate": crate["name"], "crate_id": crate_id})
+    trash.after_spotify_return(conn, crate_id, plan["restored"])
+    conn.execute("UPDATE crates SET last_synced = datetime('now') WHERE id = ?", (crate_id,))
+    result = {"crate_id": crate_id, "name": crate["name"], "added": len(plan["add"]), "removed": len(plan["removed"]), "trashed": trashed,
+              "restored": len(plan["restored"]), "skipped": data["skipped"]}
+    if warning:
+        result.update(warning=warning, held_back=held_back)
+    return result, trashed_ids
 
 
 # ---------------------------------------------------------------- sets (boards)
@@ -1351,6 +1518,25 @@ def cutting_layout(track_id: int, body: LayoutBody, conn=Depends(get_conn)):
     return {"ok": True}
 
 
+class BoardSongBody(BaseModel):
+    track_id: int
+    x: float | None = None
+    y: float | None = None
+
+
+@app.post("/api/cutting/board/{track_id}/songs")
+def cutting_board_add(track_id: int, body: BoardSongBody, conn=Depends(get_conn)):
+    at = {"x": body.x, "y": body.y} if body.x is not None and body.y is not None else None
+    cutting.add_to_board(conn, track_id, body.track_id, at)
+    return {"ok": True}
+
+
+@app.delete("/api/cutting/board/{track_id}/songs/{song_id}")
+def cutting_board_remove(track_id: int, song_id: int, conn=Depends(get_conn)):
+    cutting.remove_from_board(conn, track_id, song_id)
+    return {"ok": True}
+
+
 @app.delete("/api/cutting/board/{track_id}/layout")
 def cutting_layout_reset(track_id: int, conn=Depends(get_conn)):
     cutting.reset_layout(conn, track_id)
@@ -1432,8 +1618,9 @@ class XmlBody(BaseModel):
     path: str
 
 
-class ExportBody(BaseModel):
-    on: bool
+class RekordboxSendBody(BaseModel):
+    on: bool | None = None
+    include_hidden: bool | None = None   # also send hidden crates (and the songs they hid)
 
 
 @app.get("/api/mytags")
@@ -1475,18 +1662,20 @@ def rekordbox_forget_xml(conn=Depends(get_conn)):
 
 
 @app.put("/api/rekordbox/export")
-def rekordbox_export(body: ExportBody, conn=Depends(get_conn)):
-    db.set_setting(conn, "rekordbox_export_on", "1" if body.on else "0")
-    if body.on:
+def rekordbox_export(body: RekordboxSendBody, conn=Depends(get_conn)):
+    if body.on is not None:
+        db.set_setting(conn, "rekordbox_export_on", "1" if body.on else "0")
+    if body.include_hidden is not None:
+        db.set_setting(conn, "rekordbox_include_hidden", "1" if body.include_hidden else "0")
+    if db.get_setting(conn, "rekordbox_export_on") == "1":
         rekordbox.write_export(state, conn)
     return rekordbox.status(conn)
 
 
 @app.post("/api/rekordbox/export/now")
 def rekordbox_export_now(conn=Depends(get_conn)):
-    """Write `DJ Crate for Rekordbox.xml` right now, instead of waiting for the next automatic update."""
-    if db.get_setting(conn, "rekordbox_export_on") != "1":
-        raise AppError("export_off", "Turn on “Send my crates & sets to Rekordbox” first.", 400)
+    """Write `DJ Crate for Rekordbox.xml` right now (Export → Rekordbox → Export now). Works whether or not
+    "keep it up to date by itself" is on, and doesn't change that switch."""
     result = rekordbox.write_export(state, conn)
     return {**rekordbox.status(conn), "changed": bool(result.get("changed")), "error": result.get("error")}
 
@@ -1591,6 +1780,7 @@ def convert_track(track_id: int, body: ConvertBody, conn=Depends(get_conn)):
 
 
 _export_job: dict = {"running": False}
+_export_lock = __import__("threading").Lock()   # so two exports can't both start
 
 
 class ExportFolderBody(BaseModel):
@@ -1612,17 +1802,28 @@ def export_folder(body: ExportFolderBody, conn=Depends(get_conn)):
     return _start_export(plan, dest)
 
 
-def _start_export(plan, dest: Path) -> dict:
-    if _export_job.get("running"):
-        raise AppError("busy", "An export is already running.")
+def _start_export(plan, dest: Path, aiff: bool = False, replace_changed: bool = False, after=None) -> dict:
     if not plan:
         raise AppError("empty", "Nothing downloaded to export yet.")
-    _export_job.clear()
-    _export_job.update(running=True, done=0, total=len(plan), result=None, error=None)
+    with _export_lock:
+        if _export_job.get("running"):
+            raise AppError("busy", "An export is already running.")
+        _export_job.clear()
+        _export_job.update(running=True, done=0, total=len(plan), result=None, error=None)
 
     def run():
         try:
-            res = library.export_folder(plan, dest, lambda i, n: _export_job.update(done=i, total=n))
+            res = library.export_folder(plan, dest, lambda i, n: _export_job.update(done=i, total=n), aiff=aiff,
+                                        replace_changed=replace_changed)
+            if after:   # e.g. the Rekordbox XML for a folder of copies, once the copies are there
+                conn = state.conn()
+                try:
+                    res = {**res, **after(conn)}
+                except Exception as e:   # the copies are there: say what went wrong, keep the counts
+                    log.exception("After-export step failed")
+                    res = {**res, "after_error": str(e)}
+                finally:
+                    conn.close()
             _export_job.update(result=res)
         except Exception as e:
             log.exception("Export to folder failed")
@@ -1709,15 +1910,12 @@ def open_edits_folder():
 @app.get("/api/artists")
 def list_artists_route(q: str = "", scene: int | None = None, sort: str = "name", conn=Depends(get_conn)):
     no_artist = conn.execute(f"SELECT count(*) FROM tracks t WHERE {db.ACTIVE} AND {db.SMART_CRATES['no_artist'][1]}").fetchone()[0]
-    guessed = conn.execute("SELECT count(*) FROM tracks t WHERE t.spotify_id IS NOT NULL "
-                           "AND EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.source = 'parsed') "
-                           "AND NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.source IN ('spotify', 'manual'))").fetchone()[0]
     least = artists.min_songs(conn)
     found = artists.list_artists(conn, q, scene, sort)
     for a in found:
         a["hidden"] = a["songs"] < least
     return {"artists": found, "scenes": artists.list_scenes(conn), "min_songs": least, "skip_hidden": artists.skip_hidden(conn),
-            "no_artist": no_artist, "guessed_spotify": guessed}
+            "no_artist": no_artist}
 
 
 class ArtistSettings(BaseModel):
@@ -1827,6 +2025,11 @@ class SceneBody(BaseModel):
     rekordbox: bool | None = None
 
 
+@app.get("/api/scenes")
+def list_scenes_route(conn=Depends(get_conn)):
+    return {"scenes": artists.list_scenes(conn)}
+
+
 @app.post("/api/scenes")
 def create_scene_route(body: SceneBody, conn=Depends(get_conn)):
     with db.tx(conn):
@@ -1863,6 +2066,200 @@ def scene_member(scene_id: int, body: SceneMember, conn=Depends(get_conn)):
 
 class LibraryExportBody(BaseModel):
     dest: str
+
+
+class LogicExportBody(BaseModel):
+    dest: str
+    crate_ids: list[int] | None = None   # None: everything
+    artists: bool = True
+    scenes: bool = True
+    aiff: bool = False                   # convert the copies to AIFF (the library keeps its files)
+    include_hidden: bool = False         # hidden crates (and the songs they hid) too
+
+
+class DjcrateExportBody(BaseModel):
+    dest: str                              # the folder the file goes in
+    crate_ids: list[int] | None = None     # both None: everything
+    set_ids: list[int] | None = None
+    includes: dict[str, bool] = {}
+    music: bool = True
+
+
+def _djcrate_selection(body):
+    everything = body.crate_ids is None and body.set_ids is None
+    return (None, None) if everything else (body.crate_ids or [], body.set_ids or [])
+
+
+@app.post("/api/export/djcrate/size")
+def djcrate_export_size(body: DjcrateExportBody, conn=Depends(get_conn)):
+    crates, sets = _djcrate_selection(body)
+    return exchange.music_size(state, conn, crates, sets, body.includes)
+
+
+@app.post("/api/export/djcrate")
+def export_djcrate(body: DjcrateExportBody, conn=Depends(get_conn)):
+    """Export → DJ Crate: a `.djcrate` file any other DJ Crate can open (to share, or to move to a new Mac)."""
+    folder = Path(body.dest).expanduser()
+    if not folder.is_dir():
+        raise AppError("not_found", "Pick a folder to save the file in.")
+    crates, sets = _djcrate_selection(body)
+    name = library.safe_filename(db.get_setting(conn, "library_name") or state.library.name, "") or "DJ Crate"
+    dest = library.unique_path(folder, f"{name} {dt.datetime.now():%Y-%m-%d}", exchange.EXT)
+    with _export_lock:
+        if _export_job.get("running"):
+            raise AppError("busy", "An export is already running.")
+        _export_job.clear()
+        _export_job.update(running=True, done=0, total=0, result=None, error=None, kind="djcrate")
+
+    def run():
+        c = None
+        try:
+            c = state.conn()
+            res = exchange.export_djcrate(state, c, dest, crates, sets, body.includes, body.music,
+                                          progress=lambda i, n: _export_job.update(done=i, total=n))
+            _export_job.update(result={**res, "copied": res["counts"].get("songs", 0), "folder": str(dest)})
+        except Exception as e:
+            log.exception("DJ Crate export failed")
+            _export_job.update(error=str(e))
+        finally:
+            if c is not None:
+                c.close()
+            _export_job["running"] = False
+
+    import threading
+    threading.Thread(target=run, name="export-djcrate", daemon=True).start()
+    return {**_export_job, "path": str(dest)}
+
+
+class DjcrateFileBody(BaseModel):
+    path: str
+
+
+class DjcrateApplyBody(BaseModel):
+    path: str
+    target: str = "current"        # "current": add to the open library; "new": make a new library from it
+    name: str = ""                 # the new library's name (default: the library the file came from)
+    choices: dict = {}             # the review's choices: {"crates": {uid: "merge"}, "crates_all": "merge", "files": …, "notes": …, "sets": …}
+
+
+@app.post("/api/import/djcrate/plan")
+def djcrate_import_plan(body: DjcrateFileBody):
+    """Opening a DJ Crate file, step 1: what's in it and what you both have (nothing is changed).
+    With no library open yet (the library picker), it can only become a new library."""
+    path = Path(body.path).expanduser()
+    if state.status != "ok":
+        return exchange.plan_import(state, None, path)
+    conn = state.conn()
+    try:
+        return exchange.plan_import(state, conn, path)
+    finally:
+        conn.close()
+
+
+@app.post("/api/import/djcrate/apply")
+def djcrate_import_apply(body: DjcrateApplyBody):
+    path = Path(body.path).expanduser()
+    if body.target == "new":
+        manifest, _, zf = exchange.read(path)
+        zf.close()
+        base = body.name.strip() or (manifest.get("source") or {}).get("name") or "Imported library"
+        name, n = base, 2
+        while True:   # "My Library" is taken? then "My Library 2"
+            try:
+                folder = libraries.new_library_path(name)
+                break
+            except AppError as e:
+                if e.code != "exists":
+                    raise
+                name, n = f"{base} {n}", n + 1
+        previous = state.library if state.status == "ok" else None
+        previous_read_only = state.read_only
+        try:
+            switch_library(SwitchBody())      # same rules as switching: refused while a download runs
+        except AppError:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        try:
+            state.open(folder)
+            if state.status != "ok":
+                raise AppError("open_failed", state.error or "Couldn't open the new library.")
+            conn = state.conn()
+            try:
+                db.set_setting(conn, "library_name", name)
+                result = exchange.apply_import(state, conn, path, backup_first=False)
+            finally:
+                conn.close()
+        except Exception:
+            # Back to where you were, and the half-made library goes again.
+            state.close()
+            shutil.rmtree(folder, ignore_errors=True)
+            libraries.forget(str(folder))
+            if previous:
+                state.open(previous, read_only=previous_read_only)
+            raise
+        return {**result, "target": "new", "name": name, "library": str(folder), "status": status()}
+    if state.read_only:
+        raise AppError("read_only", "This library is open read-only. Take over to add to it, or make a new library from the file.", 423)
+    conn = state.conn()
+    try:
+        result = exchange.apply_import(state, conn, path, body.choices)
+    finally:
+        conn.close()
+    clean_checker.wake()
+    return {**result, "target": "current", "status": status()}
+
+
+class DjcrateUndoBody(BaseModel):
+    backup: str
+    added_files: list[str] = []
+    held: list[list[str]] = []     # [kept aside, where it was]: your files the import replaced
+
+
+@app.post("/api/import/djcrate/undo")
+def djcrate_import_undo(body: DjcrateUndoBody):
+    """Undo import: the library as it was just before, and the music files the import added removed."""
+    with downloads._claim_lock:
+        state.close()   # nothing has the database open while it's swapped
+    try:
+        exchange.undo_import(state, body.backup, body.added_files, body.held)
+    finally:
+        state.open(state.library)
+    return status()
+
+
+class RekordboxFolderBody(BaseModel):
+    dest: str
+
+
+@app.post("/api/export/rekordbox_folder")
+def export_rekordbox_folder(body: RekordboxFolderBody, conn=Depends(get_conn)):
+    """Export → Rekordbox → Copy the songs to a folder: copies of every song the XML includes, in
+    <folder>/Music/, and a `DJ Crate for Rekordbox.xml` in the folder that points at those copies, so the
+    folder works on its own (another computer, a drive). Again into the same folder: only what changed."""
+    dest = Path(body.dest).expanduser()
+    if not dest.is_dir():
+        raise AppError("not_found", "Pick a folder to copy into.")
+    if dest.resolve() == state.library.resolve() or state.library.resolve() in dest.resolve().parents:
+        raise AppError("inside_library", "Pick a folder outside your library (that's where the songs already are).")
+    # Its own folder inside the one you picked: only DJ Crate's copies are ever replaced, never your files.
+    own = dest / rekordbox.COPY_FOLDER
+    own.mkdir(exist_ok=True)
+    plan, where = rekordbox.folder_copy_plan(state, conn)
+    return _start_export(plan, own, replace_changed=True,
+                         after=lambda c: {"rekordbox": rekordbox.write_folder_export(state, c, own, where)})
+
+
+@app.post("/api/export/logic")
+def export_logic(body: LogicExportBody, conn=Depends(get_conn)):
+    """Export → Logic Pro: songs as folders of real copies (Crates/, Artists/, Scenes/), optionally as AIFF."""
+    dest = Path(body.dest).expanduser()
+    if not dest.is_dir():
+        raise AppError("not_found", "Pick a folder to export into.")
+    if body.aiff and not tools.ffmpeg_dir():
+        raise AppError("ffmpeg_missing", "Converting to AIFF needs ffmpeg. Export without converting, or reinstall DJ Crate.")
+    plan = library.library_export_plan(state, conn, crate_ids=body.crate_ids, with_artists=body.artists, with_scenes=body.scenes,
+                                       with_hidden=body.include_hidden)
+    return _start_export(plan, dest, aiff=body.aiff)
 
 
 @app.post("/api/export_library")
@@ -1973,30 +2370,6 @@ def recheck_tools():
 
 
 # ---------------------------------------------------------------- backups
-
-class ExportBody(BaseModel):
-    include_music: bool = False
-
-
-@app.post("/api/backup/export")
-def export_backup(body: ExportBody):
-    downloads_dir = Path.home() / "Downloads"
-    dest = library.unique_path(downloads_dir, f"DJ Crate Export {dt.datetime.now():%Y-%m-%d %H%M}", ".zip")
-    result = backup.export_zip(state, dest, body.include_music)
-    tools.reveal(dest)
-    return result
-
-
-@app.post("/api/backup/import")
-def import_backup(body: PathBody, conn=Depends(get_conn)):
-    busy = conn.execute("SELECT count(*) FROM jobs WHERE status IN ('running', 'queued')").fetchone()[0]
-    if busy:
-        raise AppError("busy", "Downloads are in progress. Wait for them to finish or Cancel all, then import.")
-    conn.close()
-    result = backup.import_zip(state, Path(body.path).expanduser())
-    state.open(state.library)
-    return {**result, "status": status()}
-
 
 @app.post("/api/backup/now")
 def backup_now():

@@ -10,6 +10,7 @@ import pytest
 _TMP = Path(tempfile.mkdtemp(prefix="djcrate-tests-"))
 os.environ["DJCRATE_APP_SUPPORT"] = str(_TMP / "support")
 os.environ["DJCRATE_LOG_DIR"] = str(_TMP / "logs")
+os.environ["DJCRATE_LIBRARIES_DIR"] = str(_TMP / "libraries")   # never ~/Music/DJ Crate
 
 import keyring  # noqa: E402
 from keyring.backend import KeyringBackend  # noqa: E402

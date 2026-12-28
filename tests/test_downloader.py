@@ -286,3 +286,159 @@ def test_failed_download_keeps_what_ytdlp_said(dm, lib, monkeypatch):
     assert downloader._tool_output(["[download] 10%", "WARNING: w", "ERROR: e"]) == "WARNING: w\nERROR: e"
     dm.retry(conn, [job["id"]])
     assert conn.execute("SELECT error_detail FROM jobs WHERE id = ?", (job["id"],)).fetchone()[0] is None
+
+
+# ---------------------------------------------------------------- review fixes
+
+def _no_timers(monkeypatch):
+    monkeypatch.setattr(downloader.threading, "Timer", lambda *a: type("T", (), {"start": lambda self: None})())
+
+
+def test_rate_limit_pauses_the_whole_queue_with_growing_backoff(dm, lib, make_mp3, monkeypatch):
+    _no_timers(monkeypatch)
+    conn, a = add_track(lib)
+    _, b = add_track(lib, title="Ghosts")
+    monkeypatch.setattr(dm, "_fetch", lambda *x: (_ for _ in ()).throw(_Failure("rate_limited", "HTTP Error 429: Too Many Requests")))
+    dm.enqueue(conn, [a, b])
+    run_one(dm)
+    first = dm.rate_limited_until - time.time()
+    assert 50 < first <= 60 and dm.paused_reason == "rate_limited"
+    # The other song is ready to go, but the queue waits.
+    assert dm._claim() is None and dm.paused_reason == "rate_limited"
+    job = conn.execute("SELECT * FROM jobs WHERE track_id = ?", (a,)).fetchone()
+    assert job["status"] == "queued" and job["next_attempt_at"] >= dm.rate_limited_until
+    # Limited again after the pause: a longer pause.
+    dm.rate_limited_until = 0
+    run_one(dm)
+    assert dm.rate_limited_until - time.time() > 200 and dm.rate_limit_strikes == 2
+    # A download that gets through resets the backoff.
+    dm.rate_limited_until = 0
+    conn.execute("UPDATE jobs SET next_attempt_at = 0")
+    monkeypatch.setattr(dm, "_fetch", lambda job_id, url, tmp, cookies: make_mp3(tmp / "audio.mp3"))
+    run_one(dm)
+    assert dm.rate_limit_strikes == 0
+    assert dm._claim() is not None   # not paused anymore
+
+
+def test_cancel_during_claim_checks_wins(dm, lib, monkeypatch):
+    conn, tid = add_track(lib)
+    dm.enqueue(conn, [tid])
+    job_id = conn.execute("SELECT id FROM jobs").fetchone()[0]
+
+    def slow_checks():   # e.g. tools.online() taking a few seconds; you click Cancel meanwhile
+        dm.cancel(lib.conn(), job_id)
+        return None
+    monkeypatch.setattr(dm, "_environment_problem", slow_checks)
+    assert dm._claim() is None
+    assert conn.execute("SELECT status FROM jobs").fetchone()[0] == "cancelled"
+    assert db.get_track(conn, tid)["download_status"] == "none"
+
+
+def test_private_and_members_only_videos_are_unavailable_not_cookies():
+    private = ("ERROR: [youtube] dQw4w9WgXcQ: Private video. Sign in if you've been granted access to this video. "
+               "Use --cookies-from-browser or --cookies for the authentication. See  "
+               "https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp  for how to manually pass cookies. "
+               "Also see  https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies  for tips on effectively exporting YouTube cookies")
+    members = ("ERROR: [youtube] dQw4w9WgXcQ: Join this channel to get access to members-only content like this video, and other "
+               "exclusive perks. Use --cookies-from-browser or --cookies for the authentication.")
+    age = ("ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm your age. This video may be inappropriate for some users. "
+           "Use --cookies-from-browser or --cookies for the authentication.")
+    bot = "ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication."
+    assert downloader.classify_error(private) == "unavailable"
+    assert downloader.classify_error(members) == "unavailable"
+    assert downloader.classify_error(age) == "needs_cookies"
+    assert downloader.classify_error(bot) == "needs_cookies"
+    assert downloader.classify_error("ERROR: Use --cookies for the authentication.") == "needs_cookies"
+
+
+def test_new_download_never_takes_another_songs_file_name(dm, lib, make_mp3, monkeypatch):
+    conn, tid = add_track(lib)
+    _, other = add_track(lib, title="Other Song")
+    # The other song's file is missing right now (unplugged drive, moved...), but the name is still its.
+    conn.execute("UPDATE tracks SET file_rel_path = 'Strobe - deadmau5.mp3', download_status = 'missing' WHERE id = ?", (other,))
+    monkeypatch.setattr(dm, "_fetch", lambda job_id, url, tmp, cookies: make_mp3(tmp / "audio.mp3"))
+    dm.enqueue(conn, [tid])
+    run_one(dm)
+    assert db.get_track(conn, tid)["file_rel_path"] == "Strobe - deadmau5 (2).mp3"
+    assert db.get_track(conn, other)["file_rel_path"] == "Strobe - deadmau5.mp3"
+
+
+def test_redownload_doesnt_trash_a_file_another_song_points_at(dm, lib, make_mp3, monkeypatch):
+    trashed = []
+    monkeypatch.setattr("djcrate.library.send2trash", lambda p: trashed.append(p))
+    conn, tid = add_track(lib)
+    _, other = add_track(lib, title="Other Song")
+    make_mp3(lib.library / "Shared.mp3")
+    conn.execute("UPDATE tracks SET file_rel_path = 'Shared.mp3', download_status = 'done' WHERE id IN (?, ?)", (tid, other))
+    monkeypatch.setattr(dm, "_fetch", lambda job_id, url, tmp, cookies: make_mp3(tmp / "audio.mp3"))
+    dm.enqueue(conn, [tid], replace=True)
+    run_one(dm)
+    assert trashed == [] and (lib.library / "Shared.mp3").exists()
+    assert db.get_track(conn, tid)["file_rel_path"] == "Strobe - deadmau5.mp3"
+
+
+def test_disk_full_mid_download_stops_retrying_after_a_few(dm, lib, monkeypatch):
+    conn, tid = add_track(lib)
+    monkeypatch.setattr(dm, "_fetch", lambda *x: (_ for _ in ()).throw(downloader._Requeue("disk_full")))
+    dm.enqueue(conn, [tid])
+    for _ in range(downloader.REQUEUE_LIMIT):
+        conn.execute("UPDATE jobs SET next_attempt_at = 0")
+        run_one(dm)
+        assert conn.execute("SELECT status FROM jobs").fetchone()[0] == "queued"
+    conn.execute("UPDATE jobs SET next_attempt_at = 0")
+    run_one(dm)
+    job = conn.execute("SELECT * FROM jobs").fetchone()
+    assert job["status"] == "failed" and job["error_code"] == "disk_full"
+
+
+def test_library_switch_mid_download_writes_nothing(dm, lib, make_mp3, monkeypatch):
+    conn, tid = add_track(lib)
+
+    def fetch(job_id, url, tmp, cookies):
+        lib.generation += 1   # another library opened while this one downloaded
+        return make_mp3(tmp / "audio.mp3")
+    monkeypatch.setattr(dm, "_fetch", fetch)
+    dm.enqueue(conn, [tid])
+    run_one(dm)
+    assert [p for p in lib.library.iterdir() if p.name != ".djcrate"] == []
+    assert list(lib.tmp_dir.iterdir()) == []
+    assert conn.execute("SELECT status FROM jobs").fetchone()[0] == "running"   # becomes "interrupted" when it reopens
+    assert db.get_track(conn, tid)["file_rel_path"] is None
+
+
+def test_ytdlp_is_stopped_if_reading_its_output_fails(dm, lib, tmp_path, monkeypatch):
+    events = []
+
+    class Proc:
+        def __init__(self, *a, **k):
+            self.stdout = self
+            self.rc = None
+
+        def __iter__(self):
+            yield "[youtube] starting\n"
+            raise RuntimeError("boom")
+
+        def poll(self):
+            return self.rc
+
+        def terminate(self):
+            events.append("terminate")
+            self.rc = -15
+
+        def wait(self, timeout=None):
+            events.append("wait")
+            return self.rc
+
+        def close(self):
+            pass
+    monkeypatch.setattr(downloader.subprocess, "Popen", Proc)
+    with pytest.raises(RuntimeError):
+        dm._fetch(1, "https://youtu.be/x", tmp_path, "")
+    assert events[:2] == ["terminate", "wait"]
+
+
+def test_reset_for_library_forgets_the_old_run(dm, lib):
+    dm.batch_start_id, dm.batch_old_ids, dm.paused_reason = 5, {1, 2}, "offline"
+    dm.last_batch = {"total": 1, "done": 1, "failed": 0, "at": 1.0}
+    dm.reset_for_library()
+    assert (dm.batch_start_id, dm.batch_old_ids, dm.last_batch, dm.paused_reason) == (None, set(), None, None)

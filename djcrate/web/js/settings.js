@@ -4,6 +4,7 @@ import { del, get, native, patch, post, put } from "./api.js";
 import { openDocsAt } from "./docs.js";
 import { skipHiddenToggle } from "./artists.js";
 import { showOnboarding } from "./onboarding.js";
+import { openExport, exportRekordboxNow } from "./exporter.js";
 import { emit, store } from "./store.js";
 import { confirmDialog, copyText, errorToast, fill, h, modal, toast, toolOutput, updateSteps } from "./ui.js";
 
@@ -19,6 +20,8 @@ export async function showSettings() {
   }
   const sp = store.status?.spotify || {};
   const card = (title, ...children) => h("div", { class: "card" }, h("h3", {}, title), ...children);
+  // The few settings this Mac shares between libraries; everything else belongs to the open library.
+  const allLibs = () => h("span", { class: "all-libs", title: "Shared by every library on this Mac" }, "All libraries");
 
   // ---- Spotify
   const cid = h("input", { value: s.spotify_client_id, placeholder: "Paste your Client ID", spellcheck: false });
@@ -55,7 +58,9 @@ export async function showSettings() {
         " and log in (your account needs Premium)."),
       h("li", {}, "Create app → any name (e.g. “DJ Crate”), tick ", h("b", {}, "Web API"), "."),
       h("li", {}, "Redirect URI: ", h("code", {}, s.redirect_uri), " ",
-        h("button", { class: "btn small", onclick: async () => { await copyText(s.redirect_uri); toast("Copied."); } }, "Copy")),
+        h("button", { class: "btn small", onclick: async () => { await copyText(s.redirect_uri); toast("Copied."); } }, "Copy"),
+        h("div", { class: "muted small" }, "Another app already uses this port? ",
+          h("a", { href: "#", onclick: (e) => { e.preventDefault(); changePort(); } }, "Change the port…"))),
       h("li", {}, "Open the app's Settings, copy the ", h("b", {}, "Client ID"), ", paste it here, Save, then Log in.")),
     h("div", { class: "line" }, cid, saveCid, loginBtn),
     h("p", { class: "muted small" }, "Your login is stored in the macOS Keychain, not in the library folder."),
@@ -89,7 +94,7 @@ export async function showSettings() {
           try { await del("/api/genius/token"); emit("poll"); setTimeout(showSettings, 300); } catch (e) { errorToast(e); }
         },
       }, "Disconnect") : null),
-    h("p", { class: "muted small" }, "Used by Find samples in Cutting: Genius lists what a song samples and what sampled it. WhoSampled has no public API, so its button just opens the website."),
+    h("p", { class: "muted small" }, "Used by Find samples on song boards: Genius lists what a song samples and what sampled it. WhoSampled has no public API, so its button just opens the website."),
     h("p", { class: "muted small" }, "Your token is stored in the macOS Keychain, not in the library folder."));
 
   // ---- Rekordbox
@@ -121,26 +126,18 @@ export async function showSettings() {
   const askBox = h("input", { type: "checkbox", class: "sel", checked: s.ask_on_launch });
   askBox.addEventListener("change", () => post("/api/library/prefs", { ask_on_launch: askBox.checked }).catch(errorToast));
   const libraryCard = card("Library",
-    h("p", {}, "One folder holds every MP3 plus DJ Crate's data (", h("code", {}, ".djcrate/"), "). Import this folder in Rekordbox. To move to a new Mac, copy this folder."),
     h("div", { class: "line" }, "Name: ", libName),
     h("div", { class: "line" }, h("code", {}, s.library_path)),
+    h("p", { class: "muted small" }, "One folder holds every song plus DJ Crate's data (", h("code", {}, ".djcrate/"), "). Import this folder in Rekordbox. To move to a new Mac, copy this folder. ",
+      "Everything on this page is saved in this library (including Spotify and Genius logins), except what's marked ", allLibs(), "."),
     h("div", { class: "line" },
       h("button", { class: "btn", onclick: () => post("/api/reveal", { target: "library" }) }, "Show in Finder"),
-      h("button", {
-        class: "btn", onclick: async () => {
-          try { await post("/api/library/switch"); emit("show-tab", "crates"); emit("poll"); } catch (e) { errorToast(e); }
-        },
-      }, "Switch library…"),
+      h("button", { class: "btn", onclick: () => emit("switch-library") }, "Switch library…"),
       h("button", { class: "btn", onclick: () => emit("rescan") }, "Rescan for missing files"),
-      h("button", { class: "btn", title: "Copy the whole library into folders: Crates/, Artists/ and Scenes/ (real copies, nothing kept in sync)", onclick: async () => {
-        const dest = await native.pickFolder("Folder to export the library into:");
-        if (!dest) return;
-        try { await post("/api/export_library", { dest }); toast("Exporting the library…", { timeout: 4000 }); emit("export-started"); } catch (e) { errorToast(e); }
-      } }, "Export library as folders…")),
+      h("button", { class: "btn", title: "For Rekordbox, another DJ Crate, or Logic Pro (folders of copies)", onclick: openExport }, "Export…")),
     h("div", { class: "line" }, skipHiddenToggle(s.artists_skip_hidden),
       h("span", { class: "muted small" }, `(artists with fewer than ${s.artists_min_songs} song${s.artists_min_songs === 1 ? "" : "s"}, set in the Artists tab: no Rekordbox playlist, no Artists/ folder)`)),
-    h("label", { class: "row gap", style: { cursor: "pointer", marginTop: "6px" } }, askBox, "Ask which library to open when DJ Crate starts"),
-    h("p", { class: "muted small" }, "Each library has its own music, crates, notes and Spotify login — handy when several people share this Mac."));
+    h("label", { class: "row gap", style: { cursor: "pointer", marginTop: "6px" } }, askBox, "Ask which library to open when DJ Crate starts", allLibs()));
 
   // ---- Downloads
   const browser = h("select", {}, s.cookie_browsers.map((b) => h("option", { value: b, selected: b === s.cookies_browser }, b ? b[0].toUpperCase() + b.slice(1) : "Off")));
@@ -208,18 +205,12 @@ export async function showSettings() {
     h("p", { class: "muted small" }, "Files are saved as “Title - Artist.mp3” (MP3, constant 192 kbps — steady cue points on CDJs) in the library folder."));
 
   // ---- Backups
-  const music = h("input", { type: "checkbox", class: "sel" });
   const backupsCard = card("Backups",
     h("p", {}, "DJ Crate saves a copy of its database every day (last 14 kept). Rekordbox has its own backup (File → Library → Backup Library) — do both when moving computers."),
+    h("p", { class: "muted small" }, "To move your library to a new Mac or share it: ", h("b", {}, "Export… → DJ Crate"),
+      " makes a file; on the other Mac, ", h("b", {}, "+ Import playlist → From a DJ Crate file"), " opens it."),
     h("div", { class: "line" },
-      h("button", {
-        class: "btn primary", onclick: async () => {
-          const close = toast("Exporting…", { timeout: 0 });
-          try { const r = await post("/api/backup/export", { include_music: music.checked }); close(); toast(`Exported to ${r.path}`, { type: "success", timeout: 8000 }); } catch (e) { close(); errorToast(e); }
-        },
-      }, "Export crates…"),
-      h("label", { class: "row gap" }, music, "include music files"),
-      h("button", { class: "btn", onclick: importBackup }, "Import crates…"),
+      h("button", { class: "btn", onclick: openExport }, "Export…"),
       h("button", { class: "btn", onclick: async () => { try { const r = await post("/api/backup/now"); toast(`Backup saved: ${r.name}`, { type: "success" }); showSettings(); } catch (e) { errorToast(e); } } }, "Back up now")),
     s.backups.length ? h("p", { class: "muted small" }, `Latest: ${s.backups[0].name} (${s.backups[0].modified}) · ${s.backups.length} backups in .djcrate/backups`) : null);
 
@@ -228,13 +219,13 @@ export async function showSettings() {
     h("div", { class: "line" },
       h("button", { class: "btn", onclick: () => post("/api/reveal", { target: "logs" }) }, "Open logs"),
       h("span", { class: "muted small" }, s.log_dir)),
-    h("div", { class: "line" }, `Port: ${s.port}`, h("button", { class: "btn small", onclick: changePort }, "Change…")));
+    h("div", { class: "line" }, `Port: ${s.port}`, h("button", { class: "btn small", onclick: changePort }, "Change…"), allLibs()));
 
-  root().replaceChildren(h("div", { class: "settings" }, spotifyCard, geniusCard, rbCard, cleanCard, libraryCard, downloadsCard, backupsCard, troubleCard, aboutCard(s, card)));
+  root().replaceChildren(h("div", { class: "settings" }, libraryCard, spotifyCard, geniusCard, rbCard, cleanCard, downloadsCard, backupsCard, troubleCard, aboutCard(s, card, allLibs)));
 }
 
 // ---- About: version and update check
-function aboutCard(s, card) {
+function aboutCard(s, card, allLibs) {
   const up = store.status?.update || {};
   const line = h("span", {});
   const describe = (u) => line.replaceChildren(u.offline ? h("span", { class: "muted" }, "Couldn't check: you're offline.") : u.available
@@ -254,7 +245,7 @@ function aboutCard(s, card) {
   const link = (url, text) => h("a", { href: "#", onclick: (e) => { e.preventDefault(); post("/api/open_url", { url }); } }, text);
   return card("About",
     h("div", { class: "line" }, h("b", {}, `DJ Crate ${s.version || store.status?.version || ""}`), line, check),
-    h("label", { class: "row gap", style: { cursor: "pointer" } }, auto, "Check for new versions (once a day, asks GitHub; nothing is sent about you)"),
+    h("label", { class: "row gap", style: { cursor: "pointer" } }, auto, "Check for new versions (once a day, asks GitHub; nothing is sent about you)", allLibs()),
     s.install === "app"
       ? h("p", { class: "muted small" }, "To update, download the new version and replace the app. Your music, crates and settings live outside the app and are kept.")
       : h("details", { class: "small" }, h("summary", {}, "How to update"), updateSteps(up, post)),
@@ -283,21 +274,6 @@ export async function updateYtdlp(btn) {
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "Update yt-dlp"; }
   }
-}
-
-async function importBackup() {
-  const path = await native.pickFile("zip", "Path to a DJ Crate export (.zip):");
-  if (!path) return;
-  const ok = await confirmDialog("Import crates?",
-    "This replaces DJ Crate's crates, links, notes, checkmarks and sets in this library with the ones in the export. " +
-    "A backup of the current data is saved first. Music files in the export are added without overwriting existing files.",
-    { ok: "Import", danger: true });
-  if (!ok) return;
-  try {
-    const r = await post("/api/backup/import", { path });
-    toast(`Imported.${r.music_extracted ? ` ${r.music_extracted} music files added.` : ""}`, { type: "success" });
-    setTimeout(() => location.reload(), 600);
-  } catch (e) { errorToast(e); }
 }
 
 async function changePort() {
@@ -365,12 +341,7 @@ function rekordboxCard(card, rb) {
       faq("faq-playlists", "One-time setup in Rekordbox")),
     outStatus ? h("p", {}, outStatus) : null,
     ex.on ? h("div", { class: "line" },
-      h("button", { class: "btn", title: "Write the file now instead of waiting for the automatic update", onclick: run(async () => {
-        const r = await post("/api/rekordbox/export/now");
-        if (r.error) toast(r.error, { type: "error", timeout: 8000 });
-        else if (r.changed) toast(`Updated: ${r.export.playlists} playlists, ${r.export.songs} songs. In Rekordbox, refresh the rekordbox xml section.`, { type: "success", timeout: 7000 });
-        else toast("Already up to date: nothing changed since the last update.", { timeout: 5000 });
-      }) }, "Update now"),
+      h("button", { class: "btn", title: "Write the file now instead of waiting for the automatic update", onclick: run(exportRekordboxNow) }, "Update now"),
       h("button", { class: "btn", onclick: () => post("/api/rekordbox/export/reveal").catch(errorToast) }, "Show in Finder"),
       h("button", { class: "btn", onclick: async () => { await copyText(ex.path); toast("Path copied."); } }, "Copy path")) : null);
 }

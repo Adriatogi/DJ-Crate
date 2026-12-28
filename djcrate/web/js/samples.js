@@ -1,5 +1,5 @@
 // Samples on the song card: what a song samples and what it was sampled in.
-// Shared by the Crates song card and Cutting. Linked samples are library
+// Shared by the Crates song card and song boards. Linked samples are library
 // songs; the rest are text you can link later. "Find samples" asks Genius.
 
 import { del, get, patch, post } from "./api.js";
@@ -11,7 +11,14 @@ const LIBRARY_HINT = "Want a sample in your library? Add it to a Spotify playlis
   "Your library always comes from Spotify, so everything stays in one place. Then link the sample here.";
 
 const helpTip = (text) => h("span", { class: "help-q", tabindex: "0", dataset: { tip: text } }, "?");
-const firstArtist = (artists) => (artists || "").split(",")[0].trim();
+// Names with a comma in them stay whole (same list as COMMA_NAMES in artists.py).
+const COMMA_NAMES = ["Tyler, The Creator", "Earth, Wind & Fire", "Crosby, Stills, Nash & Young", "Crosby, Stills & Nash",
+  "Peter, Paul and Mary", "Emerson, Lake & Palmer", "Blood, Sweat & Tears"];
+const firstArtist = (artists) => {
+  const text = (artists || "").trim();
+  const whole = COMMA_NAMES.find((n) => text.toLowerCase().startsWith(n.toLowerCase()));
+  return whole ? text.slice(0, whole.length) : text.split(",")[0].trim();
+};
 const openYouTube = (title, artist) => post("/api/open_url", {
   url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`${firstArtist(artist)} ${plainTitle(title)}`)}`,
 });
@@ -58,7 +65,7 @@ function chipMenu(ctx, anchor, s) {
     s.url ? { label: "Open on Genius ↗", fn: () => post("/api/open_url", { url: s.url }) } : null,
     !s.sample_track_id && s.sample_label ? { label: "Search YouTube ▶", fn: () => openYouTube(...splitLabel(s.sample_label)) } : null,
     "-",
-    { label: "Remove", danger: true, fn: async () => { await del(`/api/samples/${s.id}`); await ctx.changed(); } },
+    { label: "Remove", danger: true, fn: async () => { try { await del(`/api/samples/${s.id}`); await ctx.changed(); } catch (e) { errorToast(e); } } },
   ].filter(Boolean));
 }
 

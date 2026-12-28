@@ -14,8 +14,7 @@
     <nav class="tabs">
       <button class="tab active" data-tab="crates">Crates</button>
       <button class="tab" data-tab="artists">Artists</button>
-      <button class="tab" data-tab="cutting">Cutting</button>
-      <button class="tab" data-tab="sets">Set Setter</button>
+      <button class="tab" data-tab="boards" title="Song boards (how songs mix into each other, and samples) and your sets">Boards</button>
       <button class="tab" data-tab="docs">Docs</button>
       <button class="tab" data-tab="settings">Settings</button>
     </nav>
@@ -35,12 +34,12 @@
       <aside id="sidebar">
         <div class="side-actions">
           <div class="row gap">
-            <button id="btn-import-spotify" class="btn primary grow">+ Import Spotify playlist</button>
+            <button id="btn-import-spotify" class="btn primary grow" title="Import a playlist from Spotify">+ Import playlist</button>
             <button id="btn-resync-all" class="btn" style="white-space:nowrap" title="Re-sync every Spotify crate">↻ All</button>
           </div>
           <div class="row gap">
-            <button id="btn-add-manual" class="btn small grow">+ Add track</button>
-            <button id="btn-import-folder" class="btn small grow">Import folder</button>
+            <button id="btn-add-manual" class="btn small grow" title="A song from a file you have or a link">+ Add track</button>
+            <button id="btn-export" class="btn small grow" title="For Rekordbox, another DJ Crate, or Logic Pro">Export…</button>
           </div>
         </div>
         <nav id="smart-list"></nav>
@@ -51,6 +50,7 @@
             <button id="btn-new-folder" class="icon-btn small" title="New folder">+📁</button>
           </span>
         </div>
+        <input id="crate-search" class="crate-search" type="search" placeholder="Search crates…" title="Find a crate or folder by name (Esc clears)">
         <div id="tree"></div>
         <div id="tree-root-drop" class="root-drop">Drop here to move to top level</div>
       </aside>
@@ -108,8 +108,10 @@
     </div>
 
     <div id="view-artists" class="view"></div>
+    <!-- Where the song-board and set screens wait while Boards shows the other one (never shown as tabs). -->
     <div id="view-cutting" class="view"></div>
     <div id="view-sets" class="view"></div>
+    <div id="view-boards" class="view"></div>
     <div id="view-docs" class="view"></div>
     <div id="view-settings" class="view"></div>
   </main>

@@ -25,6 +25,8 @@ EXTRA_PATHS = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local"
 SEARCH_PATH = os.pathsep.join([*([BUNDLED_BIN] if BUNDLED_BIN else []), os.environ.get("PATH", ""), *EXTRA_PATHS])
 
 _ytdlp_version: str | None = None
+_ytdlp_checked = False   # a failed check is remembered too: only Re-check / Update run it again
+_ytdlp_lock = threading.Lock()
 _online_cache: tuple[float, bool] = (0.0, True)
 _online_lock = threading.Lock()
 
@@ -34,9 +36,7 @@ def which(name: str) -> str | None:
 
 
 def ffmpeg_dir() -> str | None:
-    ffmpeg, ffprobe = which("ffmpeg"), which("ffprobe")
-    if ffmpeg and ffprobe and Path(ffmpeg).parent == Path(ffprobe).parent:
-        return str(Path(ffmpeg).parent)
+    ffmpeg = which("ffmpeg")
     return str(Path(ffmpeg).parent) if ffmpeg else None
 
 
@@ -105,14 +105,18 @@ def js_runtime() -> str | None:
 
 
 def ytdlp_version(refresh: bool = False) -> str | None:
-    global _ytdlp_version
-    if _ytdlp_version is None or refresh:
-        try:
-            out = subprocess.run([*ytdlp_cmd(), "--version"], capture_output=True, text=True, timeout=30)
-            _ytdlp_version = out.stdout.strip() if out.returncode == 0 else None
-        except (OSError, subprocess.SubprocessError):
-            _ytdlp_version = None
-    return _ytdlp_version
+    """yt-dlp's version, or None if it doesn't run. Checked once (the status poll calls this
+    every few seconds); refresh=True (Re-check, Update yt-dlp) runs it again."""
+    global _ytdlp_version, _ytdlp_checked
+    with _ytdlp_lock:
+        if not _ytdlp_checked or refresh:
+            try:
+                out = subprocess.run([*ytdlp_cmd(), "--version"], capture_output=True, text=True, timeout=30)
+                _ytdlp_version = out.stdout.strip() if out.returncode == 0 else None
+            except (OSError, subprocess.SubprocessError):
+                _ytdlp_version = None
+            _ytdlp_checked = True
+        return _ytdlp_version
 
 
 def update_ytdlp() -> dict:

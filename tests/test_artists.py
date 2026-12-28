@@ -168,7 +168,7 @@ def test_artists_and_scenes_go_to_rekordbox_automatically(client, lib, make_mp3)
     assert b'Name="Nobody"' not in xml and b'Name="Empty Scene"' not in xml   # nothing downloaded: left out
     import xml.etree.ElementTree as ET
     top = ET.fromstring(xml).find("PLAYLISTS/NODE/NODE")
-    assert top.get("Name") == "DJ Crate" and top.get("Count") == str(len(list(top)))
+    assert top.get("Name").startswith("DJ Crate · ") and top.get("Count") == str(len(list(top)))
 
 def test_library_export_layout(lib, make_mp3, tmp_path):
     conn = lib.conn()
@@ -402,3 +402,81 @@ def test_existing_comma_split_is_repaired_on_open(lib):
     assert conn.execute("SELECT 1 FROM artists WHERE name = 'Tyler'").fetchone()             # still used by your song
     artists.backfill(lib)                                                                     # running again changes nothing
     assert names_on(conn, tid) == [("Tyler, The Creator", "main")]
+
+
+def test_find_on_spotify_keeps_ids_from_earlier_merges(client, lib, monkeypatch):
+    conn = lib.conn()
+    t1 = spotify_song(conn, "s1", "A", ["Lil Uzi Vert"], ["uzi-1"])
+    t2 = spotify_song(conn, "s2", "B", ["Lil Uzi"], ["uzi-2"])
+    ids = {a["name"]: a["id"] for a in client.get("/api/artists").json()["artists"]}
+    keep = ids["Lil Uzi Vert"]
+    client.patch(f"/api/artists/{ids['Lil Uzi']}", json={"merge_into": keep})
+    fake_spotify(monkeypatch)
+    r = client.post(f"/api/artists/{keep}/spotify", json={"id": "uzi-3", "url": "https://open.spotify.com/artist/uzi-3"}).json()["artist"]
+    assert r["spotify_url"] == "https://open.spotify.com/artist/uzi-3"        # the pick is the one shown
+    assert {x["external_id"] for x in conn.execute("SELECT external_id FROM artist_ids WHERE artist_id = ?", (keep,))} == {"uzi-1", "uzi-2", "uzi-3"}
+    with db.tx(conn):   # a re-sync of the merged-in song still finds the same artist
+        artists.link_spotify(conn, t2, [{"name": "Lil Uzi", "id": "uzi-2"}])
+    assert [a["name"] for a in client.get("/api/artists").json()["artists"]] == ["Lil Uzi Vert"] and t1
+
+
+def test_merge_doesnt_put_an_artist_twice_on_a_song(lib):
+    conn = lib.conn()
+    tid = spotify_song(conn, "s1", "Song", ["Dave", "Santan Dave"], ["d1", "d2"])
+    keep, drop = [r["artist_id"] for r in conn.execute("SELECT artist_id FROM track_artists WHERE track_id = ? ORDER BY position", (tid,))]
+    with db.tx(conn):
+        artists.merge(conn, keep, drop)
+    assert names_on(conn, tid) == [("Dave", "main")]
+    # the other way round too: keep was featured, drop was main → keep stays once, as main
+    tid2 = spotify_song(conn, "s2", "Song 2", ["Central Cee", "Dave"], ["cc", "d1"])
+    cc = conn.execute("SELECT artist_id FROM artist_ids WHERE external_id = 'cc'").fetchone()[0]
+    with db.tx(conn):
+        artists.merge(conn, keep, cc)
+    assert names_on(conn, tid2) == [("Dave", "main")]
+
+
+@pytest.mark.parametrize("text,parts", [
+    ("Tyler, The Creator & Kali Uchis", ["Tyler, The Creator", "Kali Uchis"]),
+    ("Kali Uchis x Tyler, The Creator", ["Kali Uchis", "Tyler, The Creator"]),
+    ("Earth, Wind & Fire", ["Earth, Wind & Fire"])])
+def test_typed_text_keeps_comma_names_whole(text, parts):
+    assert artists.split(text) == parts
+
+
+def test_manual_songs_keep_comma_names_whole(lib):
+    conn = lib.conn()
+    assert names_on(conn, manual_song(conn, "Edit", "Earth, Wind & Fire")) == [("Earth, Wind & Fire", "main")]   # new: one artist
+    spotify_song(conn, "s1", "EARFQUAKE", ["Tyler, The Creator"])
+    spotify_song(conn, "s2", "After The Storm", ["Kali Uchis"])
+    tid = manual_song(conn, "See You Again (Edit)", "Tyler, The Creator & Kali Uchis")
+    assert names_on(conn, tid) == [("Tyler, The Creator", "main"), ("Kali Uchis", "featured")]
+    tid2 = manual_song(conn, "Other", "Tyler, The Creator & Someone New")
+    assert [p["name"] for p in artists.suggestions(conn, tid2)["parts"]] == ["Tyler, The Creator", "Someone New"]
+
+
+def test_punctuation_only_names_are_different_artists(lib):
+    conn = lib.conn()
+    a = manual_song(conn, "One", "!!!")
+    b = manual_song(conn, "Two", "???")
+    assert names_on(conn, a) == [("!!!", "main")] and names_on(conn, b) == [("???", "main")]
+    assert names_on(conn, manual_song(conn, "Three", "!!!")) == [("!!!", "main")]
+    assert conn.execute("SELECT count(*) FROM artists").fetchone()[0] == 2
+    # an artist saved before the fix (empty norm_name) is still found by its name
+    conn.execute("UPDATE artists SET norm_name = '' WHERE name = '!!!'")
+    assert [x["name"] for x in artists.by_name(conn, "!!!")] == ["!!!"] and not artists.by_name(conn, "...")
+
+
+def test_artist_crates_leave_out_trashed_songs(client, lib):
+    conn = lib.conn()
+    tid = spotify_song(conn, "s1", "Paid", ["Remble"])
+    crate = client.post("/api/crates", json={"name": "Old", "kind": "crate"}).json()["id"]
+    db.add_to_crate(conn, crate, [tid])
+    aid = conn.execute("SELECT artist_id FROM track_artists WHERE track_id = ?", (tid,)).fetchone()[0]
+    assert [c["name"] for c in artists.get_artist(conn, aid)["crates"]] == ["Old"]
+    conn.execute("UPDATE tracks SET trashed_at = datetime('now') WHERE id = ?", (tid,))
+    assert artists.get_artist(conn, aid)["crates"] == []
+
+
+def test_scenes_are_listed_on_their_own(client, lib):
+    sid = client.post("/api/scenes", json={"name": "Bay Area"}).json()["id"]
+    assert [(s["id"], s["name"]) for s in client.get("/api/scenes").json()["scenes"]] == [(sid, "Bay Area")]

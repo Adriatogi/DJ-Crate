@@ -50,7 +50,7 @@ def set_hidden(conn, ids, hidden: bool) -> int:
         return 0
     if hidden:
         return conn.execute(f"UPDATE tracks SET hidden_at = ? WHERE hidden_at IS NULL AND id IN ({_ph(ids)})", (time.time(), *ids)).rowcount
-    return conn.execute(f"UPDATE tracks SET hidden_at = NULL WHERE hidden_at IS NOT NULL AND id IN ({_ph(ids)})", ids).rowcount
+    return conn.execute(f"UPDATE tracks SET hidden_at = NULL, hidden_by_crate = NULL WHERE hidden_at IS NOT NULL AND id IN ({_ph(ids)})", ids).rowcount
 
 
 def orphans(conn, candidate_ids, skip_crates) -> list[int]:

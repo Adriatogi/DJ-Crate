@@ -19,7 +19,7 @@ import httpx
 import keyring
 import keyring.errors
 
-from . import APP_NAME, cutting, db
+from . import APP_NAME, artists, cutting, db
 from .errors import AppError
 
 log = logging.getLogger("djcrate.genius")
@@ -137,7 +137,7 @@ def _brief(s: dict) -> dict:
 
 def find_song(client: Client, track: dict) -> dict:
     """Best Genius match for a library song, plus a few alternatives to pick from."""
-    first_artist = (track.get("artists") or "").split(",")[0].strip()
+    first_artist = next(iter(artists.split_joined(track.get("artists") or "")), "")   # keeps "Tyler, The Creator" whole
     title = track.get("title") or ""
     for pattern in (cutting._FEAT, cutting._VERSION, cutting._DASH_VERSION):
         title = pattern.sub("", title)

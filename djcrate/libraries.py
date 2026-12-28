@@ -59,7 +59,7 @@ def _peek(path: Path) -> tuple[str | None, int | None]:
     if not db_path.exists():
         return None, 0
     try:
-        conn = sqlite3.connect(f"file:{db_path}?immutable=1", uri=True)
+        conn = sqlite3.connect(f"{db_path.as_uri()}?immutable=1", uri=True)   # as_uri: names with # ? % work
         try:
             row = conn.execute("SELECT value FROM settings WHERE key = 'library_name'").fetchone()
             try:   # songs in the Trash or hidden don't count, as everywhere else

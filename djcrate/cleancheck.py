@@ -72,6 +72,7 @@ class Checker:
         self.last_flag = None   # {track_id, title, artists, at}: the newest song found to be a clean version
         self.wake_event = threading.Event()
         self.thread = None
+        self.hold = lambda: False   # True while Auto-fill runs: one thing talks to YouTube at a time
 
     @property
     def paused(self) -> bool:
@@ -84,13 +85,17 @@ class Checker:
     def wake(self):
         self.wake_event.set()
 
+    def reset(self):
+        """Another library opened: the last flagged song is the old library's."""
+        self.last_flag = None
+
     def pause(self):
         self.paused_until = time.time() + PAUSE_S
         log.warning("Clean checks paused for %ss", PAUSE_S)
 
     def step(self) -> bool:
         """Check one song. True if it did (or tried) work, False if idle."""
-        if self.state.status != "ok" or self.state.read_only or self.paused:
+        if self.state.status != "ok" or self.state.read_only or self.paused or self.hold():
             return False
         conn = self.state.conn()
         try:

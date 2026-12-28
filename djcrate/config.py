@@ -1,7 +1,8 @@
 """App-level config that lives outside the library folder.
 
-The only thing stored here is where the library is (plus the port). Everything
-else lives inside `<Library>/.djcrate/` so the library folder is portable.
+Only what belongs to this Mac rather than to a library: the recent libraries (and which folder owns
+each library id), the port, "ask which library on launch" and the update check. Everything else lives
+inside `<Library>/.djcrate/` so the library folder is portable.
 """
 
 import json
@@ -39,11 +40,9 @@ BUNDLED = BUNDLE_DIR is not None
 # macOS runs a just-downloaded app from a random read-only copy until it's moved to Applications.
 TRANSLOCATED = BUNDLED and "/AppTranslocation/" in str(BUNDLE_DIR)
 
-# A source checkout keeps libraries next to the code; the app keeps them in ~/Music
-# (outside the app, so replacing the app with a new version never touches them).
-LIBRARIES_DIR = Path(os.environ.get(
-    "DJCRATE_LIBRARIES_DIR", Path.home() / "Music" / APP_NAME if BUNDLED else REPO_DIR / "Libraries"))
-DEFAULT_LIBRARY = LIBRARIES_DIR / "My Library"
+# New libraries go in ~/Music/DJ Crate, outside the app and the code, so replacing the app (or the
+# checkout) never touches them. Libraries made elsewhere before still open from the list.
+LIBRARIES_DIR = Path(os.environ.get("DJCRATE_LIBRARIES_DIR", Path.home() / "Music" / APP_NAME))
 DEFAULT_PORT = 8765
 
 log = logging.getLogger("djcrate")
@@ -56,6 +55,13 @@ def load_config() -> dict:
         return {}
     except (OSError, json.JSONDecodeError):
         log.exception("config.json unreadable; starting with defaults")
+        # Keep the damaged file: the next save would otherwise replace it, and with it the library list.
+        broken = CONFIG_PATH.with_name("config.broken.json")
+        try:
+            if CONFIG_PATH.exists() and not broken.exists():
+                CONFIG_PATH.replace(broken)
+        except OSError:
+            pass
         return {}
 
 

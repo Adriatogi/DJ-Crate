@@ -5,12 +5,11 @@ import { returnSongPane, showArtists } from "./artists.js";
 import { editsBanner, exportProgress } from "./edits.js";
 import { get, native, post } from "./api.js";
 import { swapVersion } from "./cleanver.js";
+import { showBoards } from "./boards.js";
 import { autofillProgress, initCrates, refreshSidebar, refreshTracks, selectView } from "./crates.js";
 import { closeDetail } from "./detail.js";
-import { showCutting } from "./cutting.js";
 import { showDocs } from "./docs.js";
 import { renderOnboarding } from "./onboarding.js";
-import { showSets } from "./sets.js";
 import { showSettings, updateYtdlp } from "./settings.js";
 import { emit, on, store } from "./store.js";
 import { closePlayer, playerOpen, resetTable, togglePlayPause } from "./tracks.js";
@@ -43,12 +42,11 @@ function showTab(name) {
   tab = name;
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
-  if (name === "sets") showSets();
+  if (name === "boards") showBoards();
   if (name === "artists") showArtists();
   if (name !== "artists") returnSongPane();
   // Back in Crates after the Artists tab showed an artist, scene or No Artist: reopen the crate you left.
   if (name === "crates" && store.view !== (localStorage.getItem("djc.view") || "smart:all")) selectView(localStorage.getItem("djc.view") || "smart:all");
-  if (name === "cutting") showCutting();
   if (name === "docs") showDocs();
   if (name === "settings") showSettings();
   if (name !== "crates" && name !== "artists") closePlayer();
@@ -57,10 +55,13 @@ function showTab(name) {
 
 // ------------------------------------------------ status polling
 
+let pollSeq = 0;
 async function poll() {
+  const seq = ++pollSeq;
   let s;
   try {
     s = await get("/api/status");
+    if (seq !== pollSeq) return;   // a newer poll is on its way (e.g. right after switching library)
   } catch {
     failures += 1;
     if (failures >= 3) showCrash();
@@ -74,15 +75,27 @@ async function poll() {
   document.body.classList.toggle("no-mytags", !(s.rekordbox?.mytags || store.mytag));
   if (s.spotify.connected) everConnected = true;
   const libStatus = s.library.status;
-  if (libStatus !== lastLibraryStatus) {
+  // A new status, or straight from one open library into another (Switch library → pick one).
+  const otherLibrary = libStatus === "ok" && openedPath && s.library.path !== openedPath;
+  if (libStatus !== lastLibraryStatus || otherLibrary) {
     lastLibraryStatus = libStatus;
     if (libStatus === "ok") {
       hideOverlay();
       if (openedPath && openedPath !== s.library.path) {
         // Switched to another library: nothing from the old one should linger.
         resetTable();
+        closeDetail();
+        closePlayer();   // the old library's song stops, however you switched (also: a DJ Crate file made a new library)
         store.tracks = [];
         store.view = "smart:all";
+        localStorage.setItem("djc.view", "smart:all");   // the old library's crate ids mean nothing here
+        localStorage.removeItem("djc.set");
+        localStorage.removeItem("djc.cut.center");
+        lastRekordboxAt = undefined;    // so the new library's last Rekordbox/clean check isn't announced as news
+        lastCleanFlagAt = undefined;
+        const search = document.getElementById("crate-search");
+        if (search) search.value = "";
+        emit("library-switched");
         interruptedPrompted = false;
         everConnected = false;
         if (tab !== "crates") showTab(tab);
@@ -230,16 +243,17 @@ function renderStrip(s) {
   const spDot = sp.connected ? "ok" : sp.client_id_set ? "off" : "off";
   const spText = sp.connected ? "Spotify connected" : sp.client_id_set ? "Spotify disconnected" : "Spotify not set up";
   const libDot = lib.status === "ok" ? (lib.read_only ? "warn" : "ok") : "bad";
-  const libText = lib.status === "ok" ? `${lib.name || "Library"}${lib.read_only ? " (read-only)" : ""} ▾` : "No library open";
+  const libText = lib.status === "ok" ? `${lib.name || "Library"}${lib.read_only ? " (read-only)" : ""}` : "No library open";
   const toolsOk = s.tools.ffmpeg && s.tools.ytdlp && s.tools.js && !s.queue.outdated;
   const toolsText = !s.tools.ffmpeg ? "ffmpeg missing" : !s.tools.ytdlp ? "yt-dlp broken" : s.queue.outdated ? "yt-dlp needs update"
     : !s.tools.js ? "JS runtime missing" : "Downloader OK";
   document.getElementById("status-strip").replaceChildren(
     h("span", { class: "pill clickable", title: sp.connected ? "Logged in" : "Click to set up / log in", onclick: () => showTab("settings") },
       h("span", { class: `dot ${spDot}` }), spText),
-    h("span", { class: "pill clickable", title: s.genius?.configured ? "Used by Find samples in Cutting" : "Click to set up (free) for Find samples", onclick: () => showTab("settings") },
+    h("span", { class: "pill clickable", title: s.genius?.configured ? "Used by Find samples on song boards" : "Click to set up (free) for Find samples", onclick: () => showTab("settings") },
       h("span", { class: `dot ${s.genius?.configured ? "ok" : "off"}` }), s.genius?.configured ? "Genius connected" : "Genius not set up"),
-    h("span", { class: "pill clickable", title: `${lib.path || ""}\nClick to switch library`, onclick: switchLibrary }, h("span", { class: `dot ${libDot}` }), libText),
+    h("span", { class: "pill clickable lib-pill", title: `${lib.path || ""}\nClick to switch library`, onclick: switchLibrary },
+      h("span", { class: `dot ${libDot}` }), libText, lib.status === "ok" && lib.path ? h("span", { class: "lib-pill-path" }, shortPath(lib.path)) : null),
     h("span", { class: "pill clickable", title: `ffmpeg ${s.tools.ffmpeg ? "found" : "missing"} · yt-dlp ${s.tools.ytdlp || "?"} · JS runtime ${s.tools.js || "missing"}`, onclick: () => showTab("settings") },
       h("span", { class: `dot ${toolsOk ? "ok" : "warn"}` }), toolsText),
   );
@@ -347,6 +361,7 @@ function showStartup(s) {
     content = [
       h("h1", {}, "This library is open somewhere else"),
       h("p", {}, `It's open on “${lib.lock_info?.host || "another Mac"}” (since ${lib.lock_info?.since || "?"}). Opening it in two places at once can corrupt it.`),
+      lib.error ? h("p", {}, lib.error) : null,
       h("p", { class: "muted" }, "If that Mac isn't actually using it anymore (e.g. it crashed), Take over is safe."),
       h("div", { class: "actions" },
         act("Open read-only", () => post("/api/library/open_read_only"), "primary"),
@@ -357,7 +372,11 @@ function showStartup(s) {
     content = [
       h("h1", {}, "The library's database is damaged"),
       h("p", {}, "Your MP3s are fine. Restore DJ Crate's data from a backup — the damaged file is kept aside, not deleted."),
-      s.backups?.length
+      lib.read_only
+        // Another Mac has it open: restoring under it would make things worse. Restore there, or take it over first.
+        ? h("div", {}, h("p", { class: "muted" }, "It's open on another Mac, so it can't be restored from here. Restore it on that Mac, or Take over first."),
+          h("div", { class: "actions" }, act("Take over", () => post("/api/library/take_over"), "danger")))
+        : s.backups?.length
         ? h("div", { class: "backup-list" }, s.backups.slice(0, 8).map((b, i) => h("div", { class: "item" },
           h("span", {}, `${b.name} `, h("span", { class: "muted" }, b.modified)),
           act(i === 0 ? "Restore latest" : "Restore", () => post("/api/library/restore", { name: b.name }), i === 0 ? "primary" : ""))))
@@ -387,6 +406,20 @@ function timeAgo(iso) {
 
 // Which library? Several people can share DJ Crate on one Mac — each library is
 // its own music, crates, notes and Spotify login.
+// One row per library, in the "Which library?" screen and the Switch library window.
+function libraryRow(l, onOpen, extra = null) {
+  return h("div", {
+    class: `item${l.exists ? "" : " disabled"}`,
+    onclick: () => l.exists && onOpen(l.path),
+    title: l.exists ? `Open ${l.path}` : "Folder not found — reconnect the drive, or remove it from the list",
+  },
+    h("div", { class: "cover placeholder" }, "◉"),
+    h("div", { class: "grow" },
+      h("div", { class: "t-title" }, l.name),
+      h("div", { class: "t-sub" }, [tilde(l.path), l.exists ? `${l.tracks ?? "?"} songs` : "not found", timeAgo(l.last_opened)].filter(Boolean).join(" · "))),
+    extra);
+}
+
 async function renderPicker(box) {
   let d;
   try { d = await get("/api/libraries"); } catch (e) { fill(box, h("p", {}, e.message)); return; }
@@ -402,22 +435,13 @@ async function renderPicker(box) {
   name.addEventListener("keydown", (e) => { if (e.key === "Enter") create(); });
   const ask = h("input", { type: "checkbox", class: "sel", checked: !d.ask_on_launch });
   ask.addEventListener("change", () => post("/api/library/prefs", { ask_on_launch: !ask.checked }).catch(errorToast));
-  const list = d.libraries.map((l) => h("div", {
-    class: `item${l.exists ? "" : " disabled"}`,
-    onclick: () => l.exists && open(l.path),
-    title: l.exists ? `Open ${l.path}` : "Folder not found — reconnect the drive, or remove it from this list",
-  },
-    h("div", { class: "cover placeholder" }, "◉"),
-    h("div", { class: "grow" },
-      h("div", { class: "t-title" }, l.name),
-      h("div", { class: "t-sub" }, [tilde(l.path), l.exists ? `${l.tracks ?? "?"} songs` : "not found", timeAgo(l.last_opened)].filter(Boolean).join(" · "))),
-    h("button", {
-      class: "icon-btn small", title: "Remove from this list (doesn't delete anything)",
-      onclick: async (e) => {
-        e.stopPropagation();
-        try { await post("/api/library/forget", { path: l.path }); renderPicker(box); } catch (err) { errorToast(err); }
-      },
-    }, "✕")));
+  const list = d.libraries.map((l) => libraryRow(l, open, h("button", {
+    class: "icon-btn small", title: "Remove from this list (doesn't delete anything)",
+    onclick: async (e) => {
+      e.stopPropagation();
+      try { await post("/api/library/forget", { path: l.path }); renderPicker(box); } catch (err) { errorToast(err); }
+    },
+  }, "✕")));
   fill(box,
     h("h1", {}, first ? "Welcome to DJ Crate" : "Which library?"),
     h("p", {}, first
@@ -442,14 +466,48 @@ async function renderPicker(box) {
   if (first) setTimeout(() => name.focus(), 50);
 }
 
-async function switchLibrary() {
-  try {
-    closePlayer();
-    await post("/api/library/switch");
-    startupKey = "";
-    poll();
-  } catch (e) { errorToast(e); }
+// Short enough for the top bar: ~/Music/DJ Crate/Sam, or …/DJ Crate/My Library when it's long.
+function shortPath(p) {
+  const t = tilde(p);
+  if (t.length <= 34) return t;
+  return `…/${t.split("/").slice(-2).join("/")}`;
 }
+
+// Leave this library (back to the picker), or go straight into `path`.
+async function goToLibrary(path = null) {
+  await post("/api/library/switch", path ? { path } : {});   // may refuse (a download is running): keep playing then
+  closePlayer();
+  startupKey = "";
+  poll();
+}
+
+// "Switch library?": which one you're in, and one click to any other.
+async function switchLibrary() {
+  const lib = store.status?.library || {};
+  const body = h("div", {}, h("p", {}, h("span", { class: "spinner" }), " Loading libraries…"));
+  const m = modal({ title: "Switch library?", body, buttons: [{ label: "Cancel" }] });
+  let d;
+  try { d = await get("/api/libraries"); } catch (e) { fill(body, h("p", {}, e.message)); return; }
+  const go = async (path) => {
+    try { await goToLibrary(path); m.close(); } catch (e) { errorToast(e); }
+  };
+  const others = d.libraries.filter((l) => !l.current && l.path !== lib.path);
+  fill(body,
+    lib.status === "ok" ? h("div", { class: "lib-current" },
+      h("div", { class: "muted small" }, "You're in"),
+      h("div", { class: "t-title" }, lib.name || "Library"),
+      h("div", { class: "row gap" }, h("code", { class: "grow lib-path" }, tilde(lib.path)),
+        h("button", { class: "btn small", onclick: () => post("/api/reveal", { target: "library" }) }, "Show in Finder"))) : null,
+    others.length ? h("div", { class: "section-title" }, "Switch to") : h("p", { class: "muted" }, "No other libraries yet."),
+    others.length ? h("div", { class: "list" }, others.map((l) => libraryRow(l, go))) : null,
+    h("p", { class: "muted small" }, "Each library keeps its own music, crates, settings and Spotify and Genius logins. Queued downloads wait in their library until you come back."));
+  m.setButtons([
+    { label: "Cancel" },
+    { label: "New or other folder…", fn: async () => { await goToLibrary(); } },
+  ]);
+}
+
+on("switch-library", switchLibrary);
 
 function showCrash() {
   overlay([

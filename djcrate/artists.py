@@ -58,13 +58,18 @@ def split_joined(text: str) -> list[str]:
 
 
 def norm(name: str) -> str:
-    return db.normalize(name)
+    """Matching key. Names made only of punctuation ("!!!", "???") normalize to nothing, so they
+    keep their own (lowercased) text: otherwise they'd all be one artist."""
+    return db.normalize(name) or (name or "").strip().lower()
 
 
 # ---------------------------------------------------------------- artists
 
 def by_name(conn, name: str) -> list:
-    return conn.execute("SELECT * FROM artists WHERE norm_name = ?", (norm(name),)).fetchall()
+    key = norm(name)
+    # (Artists saved before the fallback above have an empty norm_name: match those by their text.)
+    return conn.execute("SELECT * FROM artists WHERE norm_name = ? OR (norm_name = '' AND lower(trim(name)) = ?)",
+                        (key, key)).fetchall()
 
 
 def create(conn, name: str) -> int:
@@ -75,8 +80,9 @@ def create(conn, name: str) -> int:
 
 
 def platform_ids(conn, artist_id: int) -> dict:
+    # Several IDs on one platform (merged entries): the newest one (e.g. picked with Find on Spotify) wins.
     return {r["platform"]: {"id": r["external_id"], "url": r["url"]}
-            for r in conn.execute("SELECT * FROM artist_ids WHERE artist_id = ?", (artist_id,))}
+            for r in conn.execute("SELECT * FROM artist_ids WHERE artist_id = ? ORDER BY rowid", (artist_id,))}
 
 
 def get_or_create_platform(conn, platform: str, external_id: str, name: str, url: str | None = None) -> int:
@@ -145,8 +151,19 @@ def link_title_features(conn, track_id: int) -> None:
                 link(conn, track_id, found[0]["id"], "featured", 50, "parsed")
 
 
+COMMA_NAME_RE = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(n) for n in sorted(COMMA_NAMES, key=len, reverse=True)) + r")(?!\w)", re.I)
+
+
 def split(text: str) -> list[str]:
-    return [p.strip() for p in SEPARATORS.split(text or "") if p and p.strip()]
+    """Split typed artist text ("A & B", "A x B", "A feat. B"), keeping COMMA_NAMES whole."""
+    kept = []
+
+    def hold(m):   # stand-in with no separator in it, put back after splitting
+        kept.append(m.group(0))
+        return f"\x00{len(kept) - 1}\x00"
+    held = COMMA_NAME_RE.sub(hold, text or "")
+    parts = [p.strip() for p in SEPARATORS.split(held) if p and p.strip()]
+    return [re.sub(r"\x00(\d+)\x00", lambda m: kept[int(m.group(1))], p) for p in parts]
 
 
 def link_remixer(conn, track_id: int) -> None:
@@ -182,7 +199,7 @@ def auto_link(conn, track_id: int) -> bool:
                 conn.execute("DELETE FROM track_artists WHERE track_id = ? AND source = 'parsed'", (track_id,))
                 return False
             link(conn, track_id, aid, "main" if i == 0 else "featured", i, "parsed")
-    elif MULTI.search(text):
+    elif MULTI.search(text) and len(split(text)) > 1:   # (one comma name, e.g. "Tyler, The Creator", is one artist)
         parts = split(text)
         found = [by_name(conn, p) for p in parts]
         if not all(len(f) == 1 for f in found):        # looks like several artists: confirm in No Artist
@@ -301,7 +318,7 @@ def list_artists(conn, q: str = "", scene_id: int | None = None, sort: str = "na
     scenes = {}
     for r in conn.execute("SELECT sa.artist_id, s.id, s.name FROM scene_artists sa JOIN scenes s ON s.id = sa.scene_id ORDER BY s.position, s.name"):
         scenes.setdefault(r["artist_id"], []).append({"id": r["id"], "name": r["name"]})
-    spotify = {r["artist_id"]: r["url"] for r in conn.execute("SELECT artist_id, url FROM artist_ids WHERE platform = 'spotify'")}
+    spotify = {r["artist_id"]: r["url"] for r in conn.execute("SELECT artist_id, url FROM artist_ids WHERE platform = 'spotify' ORDER BY rowid")}
     out = [{"id": r["id"], "name": r["name"], "image_url": r["picture"], "songs": r["songs"], "scenes": scenes.get(r["id"], []),
             "spotify_url": spotify.get(r["id"]), "on_spotify": r["id"] in spotify} for r in rows if r["songs"] or scene_id]
     key = (lambda a: (-a["songs"], a["name"].lower())) if sort == "songs" else (lambda a: a["name"].lower())
@@ -332,7 +349,8 @@ def get_artist(conn, artist_id: int) -> dict:
         raise AppError("not_found", "That artist doesn't exist anymore.", 404)
     crates = [dict(r) for r in conn.execute(
         "SELECT DISTINCT c.id, c.name, c.kind FROM crate_tracks ct JOIN crates c ON c.id = ct.crate_id "
-        "JOIN track_artists ta ON ta.track_id = ct.track_id WHERE ta.artist_id = ? AND ct.removed_from_source = 0 "
+        f"JOIN track_artists ta ON ta.track_id = ct.track_id JOIN tracks t ON t.id = ct.track_id "
+        f"WHERE ta.artist_id = ? AND ct.removed_from_source = 0 AND {db.ACTIVE} "
         "ORDER BY c.name COLLATE NOCASE", (artist_id,))]
     scenes = [dict(r) for r in conn.execute(
         "SELECT s.id, s.name FROM scene_artists sa JOIN scenes s ON s.id = sa.scene_id WHERE sa.artist_id = ? ORDER BY s.name",
@@ -372,6 +390,11 @@ def merge(conn, keep_id: int, drop_id: int) -> None:
     for aid in (keep_id, drop_id):
         if not conn.execute("SELECT 1 FROM artists WHERE id = ?", (aid,)).fetchone():
             raise AppError("not_found", "That artist doesn't exist anymore.", 404)
+    # On a song both are on (keep as main, drop as featured…): keep stays once, as main if either was.
+    both = "track_id IN (SELECT track_id FROM track_artists WHERE artist_id = ? AND role <> 'remixer')"
+    conn.execute("UPDATE OR IGNORE track_artists SET role = 'main', position = 0 WHERE artist_id = ? AND role = 'featured' "
+                 "AND track_id IN (SELECT track_id FROM track_artists WHERE artist_id = ? AND role = 'main')", (keep_id, drop_id))
+    conn.execute(f"DELETE FROM track_artists WHERE artist_id = ? AND role <> 'remixer' AND {both}", (drop_id, keep_id))
     conn.execute("INSERT OR IGNORE INTO track_artists (track_id, artist_id, position, role, source) "
                  "SELECT track_id, ?, position, role, source FROM track_artists WHERE artist_id = ?", (keep_id, drop_id))
     conn.execute("INSERT OR IGNORE INTO scene_artists (scene_id, artist_id) SELECT scene_id, ? FROM scene_artists WHERE artist_id = ?",
@@ -389,7 +412,8 @@ def attach_platform(conn, artist_id: int, platform: str, external_id: str, url: 
     other = conn.execute("SELECT artist_id FROM artist_ids WHERE platform = ? AND external_id = ?", (platform, external_id)).fetchone()
     if other and other["artist_id"] != artist_id:
         merge(conn, artist_id, other["artist_id"])     # that Spotify artist was already here under another entry
-    conn.execute("DELETE FROM artist_ids WHERE artist_id = ? AND platform = ?", (artist_id, platform))
+    # IDs it already has (from merges) stay, so a re-sync still finds this artist under any of them.
+    # REPLACE gives the pick the newest rowid: it's the one platform_ids() shows (link, Open in Spotify).
     conn.execute("INSERT OR REPLACE INTO artist_ids (artist_id, platform, external_id, url) VALUES (?, ?, ?, ?)",
                  (artist_id, platform, external_id, url))
     if image_url:

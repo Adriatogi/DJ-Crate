@@ -51,6 +51,26 @@ def port_free(port: int) -> bool:
             return False
 
 
+def free_port_near(port: int, tries: int = 50) -> int | None:
+    """The first free port after `port` (for the "port in use" screen)."""
+    for p in range(port + 1, min(port + 1 + tries, 65536)):
+        if port_free(p):
+            return p
+    return None
+
+
+class PortFixApi:
+    """The one button on the "port in use" screen: save another port and start again."""
+
+    def use_port(self, port):
+        port = int(port)
+        if not 1024 <= port <= 65535:
+            return False
+        config.update_config(port=port)
+        log.info("Port in use; switching to %d and restarting", port)
+        os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
+
+
 def backup_loop():
     while True:
         try:
@@ -61,6 +81,8 @@ def backup_loop():
 
 
 def on_library_opened():
+    if state.read_only:
+        return   # the Mac that has it open does all of this; read-only never writes
     try:
         library.rescan(state)
     except Exception:
@@ -99,7 +121,7 @@ class JsApi:
 
     def pick_file(self, kind="mp3"):
         import webview
-        types = {"mp3": ("MP3 files (*.mp3)",), "audio": ("Audio files (*.mp3;*.aiff;*.aif;*.wav)",), "zip": ("DJ Crate export (*.zip)",), "xml": ("Rekordbox XML (*.xml)",)}.get(kind, ())
+        types = {"mp3": ("MP3 files (*.mp3)",), "audio": ("Audio files (*.mp3;*.aiff;*.aif;*.wav)",), "zip": ("DJ Crate export (*.zip)",), "xml": ("Rekordbox XML (*.xml)",), "djcrate": ("DJ Crate file (*.djcrate)",)}.get(kind, ())
         return self._dialog(webview.FileDialog.OPEN, types)
 
     def restart(self):
@@ -108,6 +130,71 @@ class JsApi:
         state.release_lock()
         # Same interpreter, same arguments (the app's launcher settings carry over in the environment).
         os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
+
+
+def watch_file_drops(window):
+    """Files dragged in from Finder: the page only learns their names, so the window (which knows the
+    full paths) hands them over to the page, which knows where they were dropped (see importers.js)."""
+    import json
+
+    from webview.dom import DOMEventHandler
+
+    def on_drop(event):
+        files = (event.get("dataTransfer") or {}).get("files") or []
+        paths = [f["pywebviewFullPath"] for f in files if f.get("pywebviewFullPath")]
+        if paths:
+            window.evaluate_js(f"window.djcFilesDropped && window.djcFilesDropped({json.dumps(paths)})")
+
+    def on_loaded():
+        try:
+            window.dom.document.events.drop += DOMEventHandler(on_drop, prevent_default=True)
+        except Exception:
+            log.exception("Couldn't watch for files dragged in (adding files still works from + Add track)")
+
+    window.events.loaded += on_loaded
+
+
+def open_files_from_finder(window):
+    """Double-clicking a .djcrate file in Finder (or "Open With → DJ Crate"): macOS asks the app to open it.
+    pywebview's app delegate doesn't handle that, so this adds application:openFiles: to it. Files that
+    arrive before the page has loaded wait for it."""
+    import json
+    pending, ready = [], {"page": False}
+
+    def hand_over(paths):
+        # Off the main thread: macOS calls us on it, and evaluate_js waits for the main thread (it would freeze).
+        import threading
+        threading.Thread(target=lambda: window.evaluate_js(f"window.djcOpenFiles && window.djcOpenFiles({json.dumps(paths)})"),
+                         daemon=True).start()
+
+    def on_files(paths):
+        paths = [p for p in paths if p.lower().endswith(".djcrate")]
+        if not paths:
+            return
+        if ready["page"]:
+            hand_over(paths)
+        else:
+            pending.extend(paths)
+
+    def on_loaded():
+        ready["page"] = True
+        if pending:
+            hand_over(list(pending))
+            pending.clear()
+
+    window.events.loaded += on_loaded
+    try:
+        import objc
+        from webview.platforms import cocoa
+
+        def application_openFiles_(self, app, filenames):
+            on_files([str(f) for f in filenames])
+            app.replyToOpenOrPrint_(0)   # NSApplicationDelegateReplySuccess
+
+        objc.classAddMethods(cocoa.BrowserView.AppDelegate, [
+            objc.selector(application_openFiles_, selector=b"application:openFiles:", signature=b"v@:@@")])
+    except Exception:
+        log.exception("Couldn't take files opened from Finder (drag them onto the window instead)")
 
 
 def macos_branding():
@@ -141,7 +228,13 @@ def fresh_start():
 
 ERROR_PAGE = """<!doctype html><meta charset=utf-8>
 <body style="background:#121214;color:#eee;font:15px -apple-system,sans-serif;padding:40px">
-<h2 style="color:#ff6b6b">DJ Crate can't start</h2><p>{message}</p></body>"""
+<h2 style="color:#ff6b6b">DJ Crate can't start</h2><p>{message}</p>{action}</body>"""
+
+PORT_BUTTON = """<p><button onclick="this.disabled=true;this.textContent='Starting…';pywebview.api.use_port({port})"
+style="font:inherit;font-weight:600;padding:8px 16px;border:0;border-radius:6px;background:#7c5cff;color:#121214;cursor:pointer">
+Use port {port}</button></p>
+<p style="color:#9a9aa6;font-size:13px">If you use Spotify, also add <code>http://127.0.0.1:{port}/callback</code> as a
+Redirect URI in your Spotify app (developer.spotify.com/dashboard). You can change the port later in Settings.</p>"""
 
 
 def main():
@@ -180,15 +273,17 @@ def main():
             webbrowser.open(f"http://127.0.0.1:{port}/")
         return
     if not port_free(port):
-        message = (f"Port {port} is in use by another app. Quit that app, or set a different "
-                   f"<code>\"port\"</code> in <code>~/Library/Application Support/DJ Crate/config.json</code> "
-                   f"and add <code>http://127.0.0.1:&lt;port&gt;/callback</code> as a redirect URI in your Spotify dashboard.")
-        log.error("Port %d in use", port)
+        other = free_port_near(port)
+        log.error("Port %d in use (free: %s)", port, other)
         if args.browser or args.headless:
-            print(message)
+            print(f"Port {port} is in use by another app. Quit that app, or set a different \"port\" in "
+                  f"{config.CONFIG_PATH}" + (f" (e.g. {other})" if other else "") + ".")
             sys.exit(1)
+        message = (f"Port {port} is in use by another app. Quit that app and open DJ Crate again"
+                   + (", or start DJ Crate on another port:" if other else "."))
         import webview
-        webview.create_window(APP_NAME, html=ERROR_PAGE.format(message=message), width=640, height=300)
+        webview.create_window(APP_NAME, html=ERROR_PAGE.format(message=message, action=PORT_BUTTON.format(port=other) if other else ""),
+                              width=640, height=360, js_api=PortFixApi())
         webview.start()
         sys.exit(1)
 
@@ -233,6 +328,8 @@ def main():
                 background_color="#121214", text_select=True,
             )
             api.window = window
+            watch_file_drops(window)
+            open_files_from_finder(window)
 
             def focus():
                 window.restore()

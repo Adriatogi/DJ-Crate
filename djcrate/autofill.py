@@ -17,7 +17,7 @@ from .errors import AppError
 
 log = logging.getLogger("djcrate.autofill")
 
-GAP_S = 2.0   # between two YouTube searches
+GAP_S = 1.0   # between two YouTube searches (the clean check and search-ahead wait while a run goes)
 
 # A song that needs a link: no link, and nothing downloaded for it.
 NEEDS_LINK = "coalesce(t.source_url, '') = '' AND t.download_status NOT IN ('done', 'missing')"
@@ -47,15 +47,38 @@ def pick(results: list[dict], track: dict | None = None) -> dict | None:
     return min(green, key=lambda r: source_rank(track or {}, r)) if track else green[0]
 
 
+def _mmss(ms: int) -> str:
+    return f"{ms // 60000}:{ms // 1000 % 60:02d}"
+
+
+def why_not(results: list[dict], track: dict) -> str:
+    """Why no result was safe to pick, in words (shown after a run, for each song left)."""
+    if not results:
+        return "YouTube found nothing for it."
+    if not track.get("duration_ms"):
+        return "It has no length from Spotify to check the results against."
+    close = [r for r in results if r.get("close")]
+    if close:
+        return f"The results with the right length look like a different version ({close[0]['flags'][0]})."
+    timed = [r for r in results if r.get("diff_ms") is not None]
+    if not timed:
+        return "None of the results showed a length."
+    best = min(timed, key=lambda r: abs(r["diff_ms"]))
+    return (f"No result is the same length: the closest is {_mmss(best['duration_ms'])}, "
+            f"Spotify's is {_mmss(track['duration_ms'])}.")
+
+
 class AutoFiller:
-    def __init__(self, state, on_fill=None):
+    def __init__(self, state, on_fill=None, on_done=None):
         self.state = state
         self.on_fill = on_fill            # called after a link is filled (wakes the clean check)
+        self.on_done = on_done            # called when a run ends (the clean check and search-ahead carry on)
         self.lock = threading.Lock()
         self.wake_event = threading.Event()
         self.queue: list[int] = []
         self.run: dict | None = None      # the current (or last) run
         self.paused_until = 0.0
+        self.gen = None                   # state.generation of the library the queue belongs to
         self.thread = None
 
     def start(self):
@@ -69,9 +92,10 @@ class AutoFiller:
             if self.run and self.run["running"]:
                 raise AppError("autofill_busy", "Auto-fill is already running. Stop it first, or wait for it to finish.", 409)
             self.queue = list(dict.fromkeys(track_ids))
+            self.gen = self.state.generation
             self.run = {"running": bool(self.queue), "view": view, "total": len(self.queue), "done": 0, "filled": 0,
                         "unsure": 0, "failed": 0, "started_at": time.time(), "finished_at": None if self.queue else time.time(),
-                        "stopped": False}
+                        "stopped": False, "left": []}   # left: the songs it couldn't fill, and why
         self.wake_event.set()
         return self.status()
 
@@ -80,13 +104,38 @@ class AutoFiller:
             self.queue = []
             if self.run and self.run["running"]:
                 self.run.update(running=False, stopped=True, finished_at=time.time())
+        self._done()
         return self.status()
+
+    def _done(self) -> None:
+        if self.on_done:
+            try:
+                self.on_done()
+            except Exception:
+                log.exception("Auto-fill on_done failed")
+
+    def reset(self) -> None:
+        """Another library opened: its song ids mean nothing here, so drop the queue and the run.
+        (The rate-limit pause stays: that's about YouTube, not the library.)"""
+        with self.lock:
+            self.queue = []
+            self.run = None
+            self.gen = None
 
     def status(self) -> dict | None:
         with self.lock:
             if not self.run:
                 return None
-            return {**self.run, "paused_until": self.paused_until if time.time() < self.paused_until else None}
+            out = {**self.run, "paused_until": self.paused_until if time.time() < self.paused_until else None}
+        if out["running"] and out["done"]:
+            # From the pace so far (pauses included, so it's honest after YouTube pushes back).
+            per_song = (time.time() - out["started_at"]) / out["done"]
+            out["eta_s"] = round(per_song * (out["total"] - out["done"]))
+        return out
+
+    def running(self) -> bool:
+        with self.lock:
+            return bool(self.run and self.run["running"])
 
     # ------------------------------------------------------------ work
 
@@ -97,9 +146,15 @@ class AutoFiller:
         with self.lock:
             if not self.queue:
                 return False
-            tid = self.queue[0]
+            tid, gen = self.queue[0], self.gen
         conn = self.state.conn()
         searched = False
+        if gen != self.state.generation:
+            # The library changed since this run began: these ids belong to the other one.
+            conn.close()
+            log.info("Auto-fill dropped: the library changed")
+            self.reset()
+            return False
         try:
             row = conn.execute(f"SELECT t.* FROM tracks t WHERE t.id = ? AND {NEEDS_LINK} AND {db.ACTIVE}", (tid,)).fetchone()
             outcome = "skipped"
@@ -109,14 +164,18 @@ class AutoFiller:
                 try:
                     # Always a fresh search, never saved results: running it again (e.g. after Undo) looks again.
                     # The fresh results are saved, so Find opens instantly afterwards.
-                    found = pick(yt_search.search(track, conn, refresh=True)["results"], track)
+                    results = yt_search.search(track, conn, refresh=True)["results"]
+                    found = pick(results, track)
+                    reason = None if found else why_not(results, track)
                 except yt_search.RateLimited:
                     self.paused_until = time.time() + yt_search.RATE_LIMIT_PAUSE_S
                     log.warning("Auto-fill paused for %ss (YouTube is rate-limiting searches)", yt_search.RATE_LIMIT_PAUSE_S)
                     return False   # same song again after the pause
                 except AppError as e:
                     log.info("Auto-fill couldn't search %s: %s", tid, e.message)
-                    found, outcome = None, "failed"
+                    found, outcome, reason = None, "failed", f"The search didn't work: {e.message}"
+                if found and self.state.generation != gen:
+                    found, outcome = None, "skipped"   # switched mid-search: write nothing
                 if found:
                     with db.tx(conn):
                         cur = conn.execute(
@@ -132,15 +191,23 @@ class AutoFiller:
         finally:
             conn.close()
         with self.lock:
+            if self.gen != gen:
+                return True   # reset meanwhile: the queue and run are the new library's now
             if self.queue and self.queue[0] == tid:
                 self.queue.pop(0)
             if self.run and self.run["running"]:
                 self.run["done"] += 1
                 if outcome in ("filled", "unsure", "failed"):
                     self.run[outcome] += 1
+                if outcome in ("unsure", "failed") and len(self.run["left"]) < 500:
+                    self.run["left"].append({"id": tid, "title": track["title"], "artists": track["artists"],
+                                             "reason": reason, "failed": outcome == "failed"})
                 if not self.queue:
                     self.run.update(running=False, finished_at=time.time())
-        if searched:
+            ended = not (self.run and self.run["running"])
+        if ended:
+            self._done()
+        elif searched:
             time.sleep(GAP_S)
         return True
 

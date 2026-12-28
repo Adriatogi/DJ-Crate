@@ -4,6 +4,7 @@ It only suggests; you always pick the link."""
 import json
 import logging
 import re
+import sqlite3
 import subprocess
 import threading
 import time
@@ -117,6 +118,52 @@ def _run_search(track: dict) -> list[dict]:
     return results
 
 
+# Upload labels that aren't part of the song's title: "(Official Video)", "[Lyrics]", "| 4K"…
+_UPLOAD_NOISE = re.compile(
+    r"\s*[(\[]\s*(official\s*)?(music\s*)?(video|audio|visuali[sz]er|lyrics?|lyric\s*video|hd|hq|4k|explicit|clean)"
+    r"(\s*(video|version))?\s*[)\]]|\s*\|\s*[^|]*$", re.I)
+
+
+def _channel_artist(name: str) -> str:
+    """A channel's name as an artist: "Kendrick Lamar - Topic" or "KendrickLamarVEVO" -> the artist."""
+    name = re.sub(r"\s*-\s*topic$", "", name or "", flags=re.I)
+    name = re.sub(r"vevo$|\s*\(?official\)?$", "", name, flags=re.I)
+    return name.strip()
+
+
+def link_info(url: str) -> dict:
+    """What a link says the song is (for Add track with just a link): title, artists, length.
+    YouTube music uploads usually name the track and artist; otherwise "Artist - Title (Official Video)"."""
+    cmd = [*tools.ytdlp_cmd(), "-J", "--no-playlist", "--skip-download", "--no-warnings", "--socket-timeout", "20", url]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise AppError("link_failed", "Looking up that link timed out.", 502)
+    if out.returncode != 0:
+        if rate_limited(out.stderr):
+            raise RateLimited("rate_limited", "YouTube is rate-limiting right now. Try again in a few minutes, or type the title.", 429)
+        code = classify_error(out.stderr)
+        raise AppError("link_failed", friendly(code) if code != "unknown" else "Couldn't read that link.", 502, reason=code)
+    try:
+        d = json.loads(out.stdout)
+    except json.JSONDecodeError:
+        raise AppError("link_failed", "That link returned something unexpected.", 502)
+    listed = d.get("artists") or ([d["artist"]] if d.get("artist") else [])
+    title, artists = (d.get("track") or "").strip(), ", ".join(dict.fromkeys(a.strip() for a in listed if a and a.strip()))
+    if not title:
+        raw = _UPLOAD_NOISE.sub("", d.get("title") or "").strip()
+        if " - " in raw:      # the usual upload title: "Artist - Title"
+            guess, _, title = raw.partition(" - ")
+            artists = artists or guess.strip()
+        else:
+            title = raw
+        title = _UPLOAD_NOISE.sub("", title).strip()
+    if not artists:
+        artists = _channel_artist(d.get("uploader") or d.get("channel") or "")
+    return {"title": title or (d.get("title") or "").strip(), "artists": artists,
+            "duration_ms": int(d["duration"] * 1000) if d.get("duration") else None}
+
+
 def _annotate(track: dict, raw: list[dict]) -> list[dict]:
     """Length match + mix-label warnings, computed fresh so they follow the song's current info."""
     target = track.get("duration_ms")
@@ -137,11 +184,14 @@ def cached(conn, track: dict) -> tuple[list[dict], float] | None:
 
 def _store(conn, track: dict, raw: list[dict]) -> float:
     now = time.time()
-    conn.execute(
-        "INSERT INTO yt_search_cache (track_id, query, results_json, fetched_at) VALUES (?, ?, ?, ?) "
-        "ON CONFLICT(track_id) DO UPDATE SET query = excluded.query, results_json = excluded.results_json, fetched_at = excluded.fetched_at",
-        (track["id"], query_for(track), json.dumps(raw), now),
-    )
+    try:
+        conn.execute(
+            "INSERT INTO yt_search_cache (track_id, query, results_json, fetched_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(track_id) DO UPDATE SET query = excluded.query, results_json = excluded.results_json, fetched_at = excluded.fetched_at",
+            (track["id"], query_for(track), json.dumps(raw), now),
+        )
+    except sqlite3.OperationalError:
+        log.info("Couldn't save the search (read-only library); showing it anyway")
     return now
 
 
@@ -168,7 +218,10 @@ class Prefetcher:
         self.queue: list[int] = []
         self.cond = threading.Condition()
         self.paused_until = 0.0
+        self.ytm_paused_until = 0.0   # YouTube Music pushed back: skip its pre-load (YouTube searches go on)
+        self.gen = None               # state.generation of the library the queued ids belong to
         self.thread = None
+        self.hold = lambda: False     # True while Auto-fill runs: it does the searching then
 
     def start(self):
         self.thread = threading.Thread(target=self._loop, name="search-ahead", daemon=True)
@@ -184,8 +237,19 @@ class Prefetcher:
         ids = [t for t in track_ids if t][:limit]
         with self.cond:
             self.queue = ids  # newest request wins: you've moved on down the list
+            self.gen = self.state.generation
             self.cond.notify()
         return len(ids)
+
+    def reset(self) -> None:
+        """Another library opened: the queued ids are the old library's. (The rate-limit pause stays.)"""
+        with self.cond:
+            self.queue = []
+            self.gen = None
+
+    def wake(self):
+        with self.cond:
+            self.cond.notify()
 
     def pause(self):
         self.paused_until = time.time() + RATE_LIMIT_PAUSE_S
@@ -196,13 +260,16 @@ class Prefetcher:
     def step(self) -> bool:
         """Search the next queued song. Returns False when there was nothing to do."""
         with self.cond:
-            if not self.queue or self.paused:
+            if not self.queue or self.paused or self.hold():
                 return False
-            tid = self.queue.pop(0)
+            tid, gen = self.queue.pop(0), self.gen
         if self.state.status != "ok":
             return False
         conn = self.state.conn()
         try:
+            if gen != self.state.generation:
+                self.reset()   # queued in another library
+                return False
             row = conn.execute("SELECT * FROM tracks WHERE id = ?", (tid,)).fetchone()
             if not row or (row["source_url"] or "").strip():
                 return True
@@ -210,15 +277,20 @@ class Prefetcher:
             if cached(conn, track):
                 return True
             try:
-                search(track, conn)
+                raw = _run_search(track)
+                if gen != self.state.generation:
+                    return True   # switched libraries mid-search: save nothing
+                _store(conn, track, raw)
                 log.info("Searched ahead: %s", query_for(track))
-                if db.get_setting(conn, "clean_check_on", "1") == "1":
+                if time.time() >= self.ytm_paused_until and db.get_setting(conn, "clean_check_on", "1") == "1":
                     # Also pre-load YouTube Music's answer, so Find can mark clean versions without waiting.
                     from . import ytmusic
                     try:
                         ytmusic.search_songs(ytmusic.find_query(track))
                     except ytmusic.YTMError as e:
-                        log.info("Couldn't pre-load YouTube Music for %s: %s", query_for(track), e)
+                        self.ytm_paused_until = time.time() + RATE_LIMIT_PAUSE_S
+                        log.info("Couldn't pre-load YouTube Music for %s (not trying for %ss): %s",
+                                 query_for(track), RATE_LIMIT_PAUSE_S, e)
             except RateLimited:
                 self.pause()
             except AppError as e:
@@ -230,7 +302,7 @@ class Prefetcher:
     def _loop(self):
         while True:
             with self.cond:
-                while not self.queue or self.paused:
+                while not self.queue or self.paused or self.hold():
                     self.cond.wait(timeout=5)
             try:
                 if self.step():

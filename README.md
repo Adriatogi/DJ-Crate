@@ -69,7 +69,7 @@ On a new Mac: put the library folder at the **same path**, restore the Rekordbox
 | "JavaScript runtime" or "ffmpeg missing" | The app bundles both: reinstall DJ Crate. Developer installs: `brew install deno` / `brew install ffmpeg`, then **Re-check** in Settings. |
 | Spotify `INVALID_CLIENT: Invalid redirect URI` | Add exactly `http://127.0.0.1:8765/callback` in your Spotify app. |
 | "Not on this app's user list" | Spotify dashboard → your app → **User Management** → add the email. |
-| "Port 8765 is in use" | Change `"port"` in `~/Library/Application Support/DJ Crate/config.json` and the redirect URI to match. |
+| "Port 8765 is in use" | Click **Use port …** on that screen (or Settings → Port: Change…), then add the new redirect URI in your Spotify app. |
 | Anything else | **Settings → Open logs** and attach `djcrate.log` to a GitHub issue. |
 
 ## For developers
@@ -82,7 +82,7 @@ These build DJ Crate from source, need [Homebrew](https://brew.sh), and also wor
 curl -fsSL https://raw.githubusercontent.com/Adriatogi/DJ-Crate/main/scripts/install.sh | bash
 ```
 
-It adds `ffmpeg`, `uv` and `deno` if missing, clones the repo to `~/DJ-Crate`, and builds **DJ Crate.app** there. Libraries made this way default to `~/DJ-Crate/Libraries/`, so **back up before deleting that folder**.
+It adds `ffmpeg`, `uv` and `deno` if missing, clones the repo to `~/DJ-Crate`, and builds **DJ Crate.app** there. New libraries go in `~/Music/DJ Crate`, like with the downloaded app, so deleting the `~/DJ-Crate` folder never deletes your music. (Libraries made by older versions in `~/DJ-Crate/Libraries/` still open from the list, so back those up before deleting that folder.)
 
 <details>
 <summary>By hand</summary>

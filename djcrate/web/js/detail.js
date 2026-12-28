@@ -1,5 +1,5 @@
 // The song card: edit metadata, notes (kept in DJ Crate), flags and
-// samples. One card for the whole app: the Crates side panel, and Cutting's
+// samples. One card for the whole app: the Crates side panel, and song boards'
 // right panel (via songCard).
 
 import { editInButton, qualityTag } from "./edits.js";
@@ -37,8 +37,8 @@ function render() {
   panel.dataset.id = t.id;
   fill(panel, songCard(t, {
     onClose: closeDetail,
-    // A linked sample: open its card if it's in this list, otherwise its Cutting board.
-    openSong: (id) => store.tracks.some((x) => x.id === id) ? openDetail(id) : (emit("cutting-focus", id), emit("show-tab", "cutting")),
+    // A linked sample: open its card if it's in this list, otherwise its song board (Boards → Songs).
+    openSong: (id) => store.tracks.some((x) => x.id === id) ? openDetail(id) : (emit("cutting-focus", id), emit("boards-mode", "songs")),
     openTitle: "Open this song",
   }));
 }

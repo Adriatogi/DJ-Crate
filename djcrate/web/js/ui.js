@@ -100,7 +100,12 @@ export function modal({ title, body, buttons = [], wide = false, onClose = null,
     foot);
   const backdrop = h("div", { class: "backdrop" }, card);
   const close = () => { backdrop.remove(); document.removeEventListener("keydown", onKey, true); onClose && onClose(); };
-  const onKey = (e) => { if (e.key === "Escape" && dismissable) { e.stopPropagation(); close(); } };
+  // Only the top-most modal answers Esc; the ones under it stay open.
+  const onKey = (e) => {
+    if (e.key !== "Escape" || !dismissable || root.lastElementChild !== backdrop) return;
+    e.stopImmediatePropagation();
+    close();
+  };
   document.addEventListener("keydown", onKey, true);
   if (dismissable) backdrop.addEventListener("mousedown", (e) => { if (e.target === backdrop) close(); });
   const setButtons = (btns) => {

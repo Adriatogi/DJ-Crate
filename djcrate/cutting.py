@@ -309,6 +309,12 @@ def board(conn, track_id: int, depth: int = 1) -> dict:
                 songs[other] = {"hop": here["hop"] + 1, "col": here["col"]}
                 queue.append(other)
 
+    # Songs dragged onto this board stay on it, connected or not (to the right of everything, until moved).
+    right = max((v["col"] for v in songs.values()), default=0) + 1
+    for r in conn.execute("SELECT track_id FROM board_songs WHERE board_track_id = ? ORDER BY added_at, track_id", (track_id,)):
+        if r[0] not in songs:
+            songs[r[0]] = {"hop": 1, "col": right, "added": True}
+
     # Only show mixes whose songs are all on this board (the rest sit beyond the depth).
     candidate = {r[0] for r in conn.execute(
         f"SELECT DISTINCT mix_id FROM mix_songs WHERE track_id IN ({','.join('?' * len(songs))})", list(songs))}
@@ -333,6 +339,24 @@ def board(conn, track_id: int, depth: int = 1) -> dict:
         "samples": [s for s in sample_rows.values() if s["track_id"] in songs and s["sample_track_id"] in songs],
         "layout": layout,
     }
+
+
+def add_to_board(conn, board_id: int, track_id: int, at: dict | None = None) -> None:
+    """Put a song on a board without connecting it yet (dragged from the song list). `at`: where it was dropped."""
+    _require_tracks(conn, [board_id, track_id])
+    if board_id == track_id:
+        return
+    with db.tx(conn):
+        conn.execute("INSERT OR IGNORE INTO board_songs (board_track_id, track_id) VALUES (?, ?)", (board_id, track_id))
+    if at:
+        save_layout(conn, board_id, [{"kind": "song", "id": track_id, "x": at["x"], "y": at["y"]}])
+
+
+def remove_from_board(conn, board_id: int, track_id: int) -> None:
+    """Take a dragged-on song off a board (its mixes and the song itself stay)."""
+    with db.tx(conn):
+        conn.execute("DELETE FROM board_songs WHERE board_track_id = ? AND track_id = ?", (board_id, track_id))
+        conn.execute("DELETE FROM board_layout WHERE board_track_id = ? AND node_kind = 'song' AND node_id = ?", (board_id, track_id))
 
 
 def save_layout(conn, track_id: int, positions: list[dict]) -> None:

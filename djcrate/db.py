@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import sqlite3
+import time
 import unicodedata
 from pathlib import Path
 
@@ -449,6 +450,86 @@ MIGRATIONS.append(  # v20: artists as their own records (features count), IDs pe
     )"""
 )
 
+MIGRATIONS.append(  # v21: songs dragged onto a Cutting board, there before they're connected to anything
+    """CREATE TABLE IF NOT EXISTS board_songs (
+        board_track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        track_id       INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        added_at       TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (board_track_id, track_id)
+    )"""
+)
+
+
+def _export_ids(conn) -> None:
+    """v22: a stable id for every song, crate and set (they travel in DJ Crate exports), and what each
+    thing imported from another library became here (so importing from it again matches, even after renames).
+    New rows get their id from a trigger, so nothing that creates songs, crates or sets has to remember it."""
+    for table in ("tracks", "crates", "sets"):
+        if "uid" not in _columns(conn, table):
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN uid TEXT")
+        conn.execute(f"UPDATE {table} SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL")
+        conn.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {table}_uid ON {table}(uid)")
+        conn.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_new_uid AFTER INSERT ON {table} WHEN NEW.uid IS NULL "
+                     f"BEGIN UPDATE {table} SET uid = lower(hex(randomblob(16))) WHERE id = NEW.id; END")
+    conn.execute("""CREATE TABLE IF NOT EXISTS import_links (
+        source_library_id TEXT NOT NULL,
+        kind              TEXT NOT NULL CHECK (kind IN ('track', 'crate', 'set')),
+        source_uid        TEXT NOT NULL,
+        local_id          INTEGER NOT NULL,
+        PRIMARY KEY (source_library_id, kind, source_uid)
+    )""")
+
+
+MIGRATIONS.append(_export_ids)  # v22
+
+
+def _import_link_uids(conn) -> None:
+    """v23: a remembered import link also notes the local item's uid, so it only counts while it still
+    points at that very item (SQLite can give a deleted crate's number to a new one)."""
+    if "local_uid" not in _columns(conn, "import_links"):
+        conn.execute("ALTER TABLE import_links ADD COLUMN local_uid TEXT")
+    for kind, table in (("track", "tracks"), ("crate", "crates"), ("set", "sets")):
+        conn.execute(f"UPDATE import_links SET local_uid = (SELECT uid FROM {table} WHERE id = import_links.local_id) "
+                     f"WHERE kind = ? AND local_uid IS NULL", (kind,))
+
+
+MIGRATIONS.append(_import_link_uids)  # v23
+
+
+def _hidden_crates(conn) -> None:
+    """v24: crates can be hidden too. Hiding one hides its songs that are in no crate you still see;
+    `hidden_by_crate` remembers which crate hid a song, so showing the crate brings it back."""
+    if "hidden_at" not in _columns(conn, "crates"):
+        conn.execute("ALTER TABLE crates ADD COLUMN hidden_at REAL")
+    if "hidden_by_crate" not in _columns(conn, "tracks"):
+        conn.execute("ALTER TABLE tracks ADD COLUMN hidden_by_crate INTEGER")
+
+
+MIGRATIONS.append(_hidden_crates)  # v24
+
+
+def hide_crate(conn, crate_id: int, hidden: bool) -> dict:
+    """Hide a crate or folder (and everything in it), or show it again. Its songs go to Hidden unless
+    they're also in a crate you still see; showing it brings back the songs it hid. Call inside a tx."""
+    ids = crate_descendants(conn, crate_id)
+    ph = ",".join("?" * len(ids))
+    if hidden:
+        conn.execute(f"UPDATE crates SET hidden_at = ? WHERE id IN ({ph}) AND hidden_at IS NULL", (time.time(), *ids))
+        songs = [r[0] for r in conn.execute(
+            f"SELECT DISTINCT ct.track_id FROM crate_tracks ct JOIN tracks t ON t.id = ct.track_id "
+            f"WHERE ct.crate_id IN ({ph}) AND t.hidden_at IS NULL AND t.trashed_at IS NULL", ids)]
+        kept = [r[0] for r in conn.execute(
+            f"SELECT DISTINCT ct.track_id FROM crate_tracks ct JOIN crates c ON c.id = ct.crate_id "
+            f"WHERE ct.track_id IN ({','.join('?' * len(songs))}) AND c.hidden_at IS NULL AND ct.removed_from_source = 0", songs)] if songs else []
+        moved = [t for t in songs if t not in set(kept)]
+        if moved:
+            conn.execute(f"UPDATE tracks SET hidden_at = ?, hidden_by_crate = ? WHERE id IN ({','.join('?' * len(moved))})",
+                         (time.time(), crate_id, *moved))
+        return {"songs_hidden": len(moved), "songs_kept": len(kept)}
+    conn.execute(f"UPDATE crates SET hidden_at = NULL WHERE id IN ({ph})", ids)
+    back = conn.execute(f"UPDATE tracks SET hidden_at = NULL, hidden_by_crate = NULL WHERE hidden_by_crate IN ({ph})", ids).rowcount
+    return {"songs_shown": back}
+
 
 def _columns(conn, table: str) -> set[str]:
     return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
@@ -474,6 +555,12 @@ CHECK_VERSION_SQL = (
 
 # Songs that show anywhere: not in the Trash and not hidden. Every view, count and export uses this.
 ACTIVE = "(t.trashed_at IS NULL AND t.hidden_at IS NULL)"
+# For exports with "Include hidden crates": also the songs a hidden crate hid (not ones you hid yourself).
+WITH_HIDDEN_CRATES = "(t.trashed_at IS NULL AND (t.hidden_at IS NULL OR t.hidden_by_crate IS NOT NULL))"
+
+
+def songs_sql(with_hidden_crates: bool) -> str:
+    return WITH_HIDDEN_CRATES if with_hidden_crates else ACTIVE
 
 # The two bins, listed after the smart crates (they are *not* filtered by ACTIVE).
 BINS: dict[str, tuple[str, str]] = {
@@ -539,6 +626,10 @@ LEGACY_COUNT = 18
 NAMED: dict[int, tuple[str, bool]] = {      # position in MIGRATIONS -> (name, additive)
     19: ("2026-12-02-logic-formats", True),
     20: ("2026-12-03-artists", True),
+    21: ("2026-12-08-board-songs", True),
+    22: ("2026-12-09-export-ids", True),
+    23: ("2026-12-10-import-link-uids", True),
+    24: ("2026-12-15-hidden-crates", True),
 }
 RENAMED = {"logic-formats": "2026-12-02-logic-formats", "artists": "2026-12-03-artists"}   # earlier names
 # The highest compatibility number this app understands: 18 + its breaking named migrations.
@@ -642,6 +733,36 @@ def migrate(conn: sqlite3.Connection, backup_fn=None) -> None:
 
 def _statements(sql: str) -> list[str]:
     return [s.strip() for s in sql.split(";") if s.strip()]
+
+
+def has_tracks_table(conn: sqlite3.Connection) -> bool:
+    """An existing DJ Crate database always has songs (an empty file doesn't: it's a failed copy)."""
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tracks'").fetchone() is not None
+
+
+def too_new(conn: sqlite3.Connection) -> bool:
+    """Changed by a newer DJ Crate in a way this one can't read? Reads only."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'").fetchone():
+        return False
+    row = conn.execute("SELECT version FROM schema_version").fetchone()
+    return bool(row) and row[0] > MAX_COMPAT
+
+
+def needs_migration(conn: sqlite3.Connection) -> bool:
+    """Would migrate() change anything? Reads only (for opening read-only)."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    row = conn.execute("SELECT version FROM schema_version").fetchone() if "schema_version" in tables else None
+    version = row[0] if row else 0
+    if version != _effective_version(conn, version) or version > MAX_COMPAT:
+        return True
+    if "schema_migrations" not in tables:
+        return version > LEGACY_COUNT or min(SCHEMA_VERSION, LEGACY_COUNT) > version or any(pos <= SCHEMA_VERSION for pos in NAMED)
+    raw = {r[0] for r in conn.execute("SELECT name FROM schema_migrations")}
+    if raw & set(RENAMED):
+        return True   # recorded under an earlier name: migrate() renames it
+    names = raw
+    return (min(version, LEGACY_COUNT) < min(SCHEMA_VERSION, LEGACY_COUNT)
+            or any(pos <= SCHEMA_VERSION and name not in names for pos, (name, _) in NAMED.items()))
 
 
 def integrity_ok(conn: sqlite3.Connection) -> bool:
