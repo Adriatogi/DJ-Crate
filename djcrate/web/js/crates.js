@@ -5,13 +5,14 @@ import { editsToolbar, openEditsFolder, openEditsReview } from "./edits.js";
 import { swapOwed, swapVersion } from "./cleanver.js";
 import { get, post } from "./api.js";
 import { autoRelocate, initImporters } from "./importers.js";
+import { openExport } from "./exporter.js";
 import { closeDetail, initDetail } from "./detail.js";
-import { crateMenu, deleteCrate, initSidebar, renderSidebar } from "./sidebar.js";
+import { crateMenu, deleteCrate, hideCrate, initSidebar, renderSidebar } from "./sidebar.js";
 import { emit, findCrate, on, store } from "./store.js";
 import { deleteForGood, initTracks, moveToTrash, renderTracks, resetTable } from "./tracks.js";
-import { confirmDialog, debounce, errorToast, keyOrder, menu, toast } from "./ui.js";
+import { confirmDialog, debounce, errorToast, fill, h, keyOrder, menu, modal, toast } from "./ui.js";
 
-let loadSeq = 0;
+let loadSeq = 0, sidebarSeq = 0;
 
 const SORTS = {
   default: "Default order", title: "Title", artists: "Artist", album: "Album", duration: "Length", bpm: "BPM", musical_key: "Key",
@@ -75,8 +76,11 @@ function sortMenu(anchor) {
 }
 
 export async function refreshSidebar() {
+  const seq = ++sidebarSeq;
   try {
-    store.sidebar = await get("/api/sidebar");
+    const sidebar = await get("/api/sidebar");
+    if (seq !== sidebarSeq) return; // a newer request won
+    store.sidebar = sidebar;
     if (store.view.startsWith("crate:") && !findCrate(Number(store.view.split(":")[1]))) {
       return selectView("smart:all");
     }
@@ -169,6 +173,15 @@ function renderToolbar() {
   if (crate?.kind === "spotify" && crate.spotify_playlist_id === "liked") meta.push("Liked Songs");
   document.getElementById("view-meta").textContent = meta.join(" · ");
   document.getElementById("btn-resync").hidden = crate?.kind !== "spotify";
+  // A hidden crate: say so, with a way to bring it back.
+  let unhide = document.getElementById("btn-unhide");
+  if (!unhide) {
+    unhide = h("button", { id: "btn-unhide", class: "btn small" }, "Show crate");
+    document.getElementById("btn-resync").after(unhide);
+  }
+  unhide.hidden = !crate?.hidden;
+  unhide.onclick = () => crate && hideCrate(crate, false);
+  if (crate?.hidden) document.getElementById("view-meta").textContent += " · hidden crate";
   const flagged = store.view === "smart:clean_versions" ? ts.filter((t) => t.clean_flag) : [];
   const swapAll = document.getElementById("btn-swap-all");
   swapAll.hidden = !flagged.length;
@@ -192,6 +205,8 @@ function renderToolbar() {
 // ---- Auto-fill links: the top fully green Find result for each song here that needs a link.
 const needsLink = (t) => !t.source_url && !["done", "missing"].includes(t.download_status);
 
+const etaText = (s) => (s < 50 ? "less than a minute left" : `about ${Math.round(s / 60)} min left`);
+
 function renderAutofill() {
   const undo = document.getElementById("btn-autofill-undo");
   const autos = store.tracks.filter((t) => t.link_auto && ["none", "error"].includes(t.download_status)).length;
@@ -202,7 +217,8 @@ function renderAutofill() {
   const bin = ["smart:trash", "smart:hidden"].includes(store.view);
   if (af?.running) {
     btn.hidden = false;
-    btn.textContent = `Auto-filling ${af.done}/${af.total}${af.filled ? ` · ${af.filled} filled` : ""}${af.paused_until ? " · paused (YouTube is busy)" : ""} · Stop`;
+    const eta = af.paused_until ? " · paused (YouTube is busy)" : af.eta_s != null ? ` · ${etaText(af.eta_s)}` : "";
+    btn.textContent = `Auto-filling ${af.done}/${af.total}${af.filled ? ` · ${af.filled} filled` : ""}${eta} · Stop`;
     btn.title = "Click to stop. Links already filled stay.";
     return;
   }
@@ -253,14 +269,36 @@ export function autofillProgress(af) {
   }
   if (af && !af.running && af.finished_at && af.finished_at !== lastFinished) {
     lastFinished = af.finished_at;
-    const left = af.unsure + af.failed;
-    toast(af.stopped ? `Auto-fill stopped: filled ${af.filled} link${af.filled === 1 ? "" : "s"}.`
-      : `Auto-fill done: filled ${af.filled} link${af.filled === 1 ? "" : "s"}.` +
-        (left ? ` ${left} song${left === 1 ? "" : "s"} had no clear match and still need${left === 1 ? "s" : ""} you.` : "") +
+    const left = af.left || [];
+    const n = left.length;
+    toast((af.stopped ? `Auto-fill stopped: filled ${af.filled} link${af.filled === 1 ? "" : "s"}.`
+      : `Auto-fill done: filled ${af.filled} link${af.filled === 1 ? "" : "s"}.`) +
+        (n ? ` ${n} song${n === 1 ? "" : "s"} couldn't be filled safely, so ${n === 1 ? "it needs" : "they need"} you to pick a link.` : "") +
         (af.filled ? " Hit Download All when you're ready." : ""),
-    { type: "success", timeout: 10000 });
+    { type: "success", timeout: n ? 0 : 10000, actions: n ? [{ label: "See why", fn: () => showLeft(left) }] : null });
   }
   renderAutofill();
+}
+
+// The songs Auto-fill left alone, each with its reason, and what to do about them.
+function showLeft(left) {
+  const failed = left.some((l) => l.failed);
+  modal({
+    title: `${left.length} song${left.length === 1 ? "" : "s"} Auto-fill didn't fill`,
+    wide: true,
+    body: fill(h("div", {}),
+      h("p", {}, "Auto-fill only uses a result it's sure is the same recording as on Spotify: the same length (within 3 seconds), ",
+        "the title and artist match, and no different version (Remix, Live, Sped up, Clean…). For these songs no result passed, so it left them for you."),
+      h("p", {}, h("b", {}, "What to do: "), "in the song list, click ", h("b", {}, "Find ▾"),
+        " next to each one and pick the right result yourself (the warnings there show what's off), or paste a link from YouTube or SoundCloud. ",
+        "Then hit Download All."),
+      failed ? h("p", { class: "muted" }, "Where the search itself didn't work, check your connection, then run Auto-fill again.") : null,
+      h("div", { class: "autofill-left" }, left.map((l) => h("div", { class: "item" },
+        h("div", { class: "grow" },
+          h("div", { class: "t-title" }, l.title, h("span", { class: "muted" }, ` · ${l.artists}`)),
+          h("div", { class: "t-sub" }, l.reason || "No result was a clear match.")))))),
+    buttons: [{ label: "Got it", kind: "primary" }],
+  });
 }
 
 async function downloadAll() {
@@ -304,7 +342,7 @@ export function initCrates() {
   document.getElementById("btn-import-spotify").onclick = () => emit("import-spotify");
   document.getElementById("btn-resync-all").onclick = () => emit("resync-all");
   document.getElementById("btn-add-manual").onclick = () => emit("add-manual");
-  document.getElementById("btn-import-folder").onclick = () => emit("import-folder");
+  document.getElementById("btn-export").onclick = openExport;
   document.getElementById("btn-download-all").onclick = downloadAll;
   document.getElementById("btn-autofill").onclick = autofillClick;
   document.getElementById("btn-autofill-undo").onclick = undoAutofill;

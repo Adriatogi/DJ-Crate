@@ -16,6 +16,7 @@ export function songPicker(anchor, { title = "Add a song", onPick, extra = null,
     h("div", { class: "section-title", style: { margin: "2px 2px 6px" } }, title), extra, input, results,
     allowText ? h("div", { class: "muted small", style: { margin: "6px 2px 0" } }, textHint) : null);
   let tracks = [];
+  let seq = 0, shown = "";  // drop out-of-order replies; `shown` is the query `tracks` belongs to
   const pick = (t) => { closePopover(); onPick(t); };
   const render = () => results.replaceChildren(...tracks.slice(0, 30).map((t) => h("button", { onclick: () => pick(t) },
     t.cover_url ? h("img", { class: "cover", src: t.cover_url, alt: "", style: { width: "26px", height: "26px" } }) : h("span", { class: "cover placeholder", style: { width: "26px", height: "26px" } }, "♪"),
@@ -24,7 +25,11 @@ export function songPicker(anchor, { title = "Add a song", onPick, extra = null,
   const search = debounce(async () => {
     try {
       const q = input.value.trim();
-      tracks = (await get(`/api/tracks?view=smart:all&q=${encodeURIComponent(q)}`)).tracks;
+      const mine = ++seq;
+      const found = (await get(`/api/tracks?view=smart:all&q=${encodeURIComponent(q)}`)).tracks;
+      if (mine !== seq) return;
+      tracks = found;
+      shown = q;
       render();
       if (!tracks.length) results.replaceChildren(h("div", { class: "label" }, allowText && q ? "No song matches — press Enter to add it as text" : "No matches in your library"));
     } catch (e) { errorToast(e); }
@@ -33,10 +38,15 @@ export function songPicker(anchor, { title = "Add a song", onPick, extra = null,
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      if (allowText && input.value.trim() && (!tracks.length || e.metaKey || e.shiftKey)) { closePopover(); onPick(null, input.value.trim()); }
-      else if (tracks[0]) pick(tracks[0]);
+      // Results still on screen are for an older query: search now and pick from the fresh list.
+      if (input.value.trim() !== shown) { search.flush().then(() => { if (box.isConnected && input.value.trim() === shown) choose(e); }); return; }
+      choose(e);
     }
   });
+  const choose = (e) => {
+    if (allowText && input.value.trim() && (!tracks.length || e.metaKey || e.shiftKey)) { closePopover(); onPick(null, input.value.trim()); }
+    else if (tracks[0]) pick(tracks[0]);
+  };
   popover(el, box, { onClose: () => { if (el !== anchor) el.remove(); } });
   search();
   setTimeout(() => input.focus(), 30);

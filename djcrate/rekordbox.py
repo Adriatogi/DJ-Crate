@@ -3,7 +3,7 @@
 Two files, one per direction:
   * `rekordbox.xml`, exported by Rekordbox: DJ Crate reads BPM, key and
     My Tags from it (My Tags only if Rekordbox is set to add them to Comments).
-  * `DJ Crate for Rekordbox.xml`, written by DJ Crate: crates and sets as
+  * `dj_crate.xml`, written by DJ Crate: crates and sets as
     playlists. Rekordbox matches songs by
     file path, so nothing is duplicated. BPM, key, grids and cues are never sent.
 """
@@ -23,7 +23,9 @@ from .state import state
 
 log = logging.getLogger("djcrate.rekordbox")
 
-EXPORT_NAME = "DJ Crate for Rekordbox.xml"
+EXPORT_NAME = "dj_crate.xml"
+OLD_EXPORT_NAME = "DJ Crate for Rekordbox.xml"   # the name before 1.1; removed when exporting
+COPY_FOLDER = "DJ Crate for Rekordbox"   # Export → Rekordbox → Copy the songs to a folder: DJ Crate's own folder in the one you pick
 WATCH_SECONDS = 10
 
 CAMELOT = {
@@ -55,10 +57,6 @@ def to_camelot(value) -> str | None:
     minor = quality in ("m", "min", "minor")  # "M", "maj", "major" or nothing is major
     pc = (_PITCH[root.upper()] + {"#": 1, "b": -1, "": 0}[acc]) % 12
     return _BY_KEY.get((pc, minor))
-
-
-def key_name(camelot: str | None) -> str | None:
-    return CAMELOT.get(camelot or "")
 
 
 # ---------------------------------------------------------------- paths
@@ -123,15 +121,28 @@ def import_xml(conn, xml_path) -> dict:
     """Copy BPM, key and My Tags onto the matching library tracks. Songs not in the XML keep theirs."""
     entries = _read_xml(xml_path)
     by_path = {_norm(p): rest for p, *rest in entries}
-    tails = [(_norm(p), rest) for p, *rest in entries]
+    parts = [(_norm(p).split("/"), rest) for p, *rest in entries]
+    tails: dict[int, dict] = {}   # n -> {last n path parts: [entries]}, built when first needed
+
+    def by_tail(key: tuple):
+        if len(key) not in tails:
+            index = tails[len(key)] = {}
+            for ps, rest in parts:
+                index.setdefault(tuple(ps[-len(key):]), []).append(rest)
+        hits = tails[len(key)].get(key, [])
+        return hits[0] if len(hits) == 1 else None   # two files fit: neither is trusted
+
+    lib_name = _norm(state.library.name) if state.library else ""
     rows = conn.execute("SELECT id, file_rel_path FROM tracks WHERE file_rel_path IS NOT NULL AND file_rel_path <> ''").fetchall()
     matched = tagged = 0
     with db.tx(conn):
         for r in rows:
             found = by_path.get(_norm(state.abs_path(r["file_rel_path"])))
-            if found is None:  # library moved since the export: match on the path inside it
-                tail = "/" + _norm(r["file_rel_path"]).lstrip("/")
-                found = next((v for p, v in tails if p.endswith(tail)), None)
+            if found is None:
+                # Library moved since the export: match on the path inside it. A song at the library's top level
+                # only matches with the library folder's name too, so "Song.mp3" in Downloads isn't mistaken for it.
+                rel = tuple(p for p in _norm(r["file_rel_path"]).split("/") if p)
+                found = by_tail(rel) if len(rel) > 1 else (by_tail((lib_name, *rel)) if lib_name else None)
             if found is None:
                 continue
             bpm, key, mytags = found
@@ -193,18 +204,31 @@ def watch_loop() -> None:
 
 # ---------------------------------------------------------------- DJ Crate -> Rekordbox
 
-def _tree(conn, parent_id, ids: dict, skipped: list, counts: dict) -> list[ET.Element]:
+_XML_BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+songs_sql = db.songs_sql   # which songs go out (with hidden crates: also the songs they hid)
+
+
+def include_hidden(conn) -> bool:
+    return db.get_setting(conn, "rekordbox_include_hidden", "0") == "1"
+
+
+def _tree(conn, parent_id, ids: dict, skipped: list, counts: dict, with_hidden: bool = False) -> list[ET.Element]:
     out = []
     q = "SELECT * FROM crates WHERE parent_id IS ? ORDER BY position, id"
     for c in conn.execute(q, (parent_id,)).fetchall():
+        # (a library this version hasn't opened yet has no hidden crates: read for the combined file as it is)
+        if "hidden_at" in c.keys() and c["hidden_at"] and not with_hidden:
+            continue
         if c["kind"] == "folder":
-            kids = _tree(conn, c["id"], ids, skipped, counts)
+            kids = _tree(conn, c["id"], ids, skipped, counts, with_hidden)
             node = ET.Element("NODE", Type="0", Name=c["name"], Count=str(len(kids)))
             node.extend(kids)
         else:
             rows = conn.execute(
                 """SELECT t.id FROM crate_tracks ct JOIN tracks t ON t.id = ct.track_id
-                   WHERE ct.crate_id = ? AND ct.removed_from_source = 0 AND """ + db.ACTIVE + " ORDER BY ct.position", (c["id"],)).fetchall()
+                   WHERE ct.crate_id = ? AND ct.removed_from_source = 0 AND """ + songs_sql(with_hidden) + " ORDER BY ct.position", (c["id"],)).fetchall()
             keys = [ids[r["id"]] for r in rows if r["id"] in ids]
             skipped.extend(r["id"] for r in rows if r["id"] not in ids)
             node = _playlist(c["name"], keys)
@@ -220,16 +244,18 @@ def _playlist(name: str, track_ids: list) -> ET.Element:
     return node
 
 
-def build_export(st, conn) -> tuple[bytes, dict]:
-    """The whole `DJ Crate for Rekordbox.xml`: downloaded songs, crates, and sets."""
-    # Songs in the Trash or hidden aren't sent (DJ Crate treats them as gone).
-    tracks = conn.execute(f"SELECT * FROM tracks t WHERE t.download_status = 'done' AND {db.ACTIVE} ORDER BY t.id").fetchall()
+def build_export(st, conn, locations: dict | None = None) -> tuple[bytes, dict]:
+    """The whole `dj_crate.xml`: downloaded songs, crates, and sets.
+    locations: song id -> the file to point at instead of the library's (a folder of copies)."""
+    # Songs in the Trash or hidden aren't sent (DJ Crate treats them as gone), unless hidden crates go too.
+    with_hidden = include_hidden(conn)
+    tracks = conn.execute(f"SELECT * FROM tracks t WHERE t.download_status = 'done' AND {songs_sql(with_hidden)} ORDER BY t.id").fetchall()
     root = ET.Element("DJ_PLAYLISTS", Version="1.0.0")
     ET.SubElement(root, "PRODUCT", Name="DJ Crate", Version=__version__, Company="")
     coll = ET.SubElement(root, "COLLECTION")
     ids = {}
     for t in tracks:
-        p = st.abs_path(t["file_rel_path"])
+        p = locations.get(t["id"]) if locations is not None else st.abs_path(t["file_rel_path"])
         if p is None or not p.exists():
             continue
         ids[t["id"]] = t["id"]
@@ -246,16 +272,16 @@ def build_export(st, conn) -> tuple[bytes, dict]:
 
     counts, skipped = {"playlists": 0}, []
     crates = ET.Element("NODE", Type="0", Name="Crates")
-    kids = _tree(conn, None, ids, skipped, counts)
+    kids = _tree(conn, None, ids, skipped, counts, with_hidden)
     crates.set("Count", str(len(kids)))
     crates.extend(kids)
 
     sets = ET.Element("NODE", Type="0", Name="Sets")
     n_sets = 0
+    gone = {r[0] for r in conn.execute("SELECT id FROM tracks t WHERE NOT " + db.ACTIVE)}  # trashed / hidden: left out quietly
     for s in conn.execute("SELECT id, name FROM sets ORDER BY name COLLATE NOCASE, id").fetchall():
         path = setboard.get_board(conn, s["id"])["main_path"]
         songs = [r["track_id"] for r in path if r["kind"] == "song" and r["track_id"]]
-        gone = {r[0] for r in conn.execute("SELECT id FROM tracks t WHERE NOT " + db.ACTIVE)}  # trashed / hidden: left out quietly
         skipped.extend(t for t in songs if t not in ids and t not in gone)
         sets.append(_playlist(s["name"], [t for t in songs if t in ids]))
         counts["playlists"] += 1
@@ -288,30 +314,77 @@ def build_export(st, conn) -> tuple[bytes, dict]:
     scenes.set("Count", str(n_scenes))
 
     parts = [crates, sets] + ([artist_node] if n_artists else []) + ([scenes] if n_scenes else [])
-    top = ET.Element("NODE", Type="0", Name="DJ Crate", Count=str(len(parts)))
+    # Named after the library, so two libraries sent to the same Rekordbox land in their own folders.
+    top = ET.Element("NODE", Type="0", Name=top_folder_name(st, conn), Count=str(len(parts)))
     top.extend(parts)
     playlists = ET.SubElement(root, "PLAYLISTS")
     r = ET.SubElement(playlists, "NODE", Type="0", Name="ROOT", Count="1")
     r.append(top)
 
     ET.indent(root)
+    # XML 1.0 can't hold control characters (a stray one in a title from Spotify or YouTube would make
+    # Rekordbox reject the whole file), so they're dropped from every name.
+    for el in root.iter():
+        for k, v in el.attrib.items():
+            if _XML_BAD.search(v):
+                el.set(k, _XML_BAD.sub("", v))
     xml = ET.tostring(root, encoding="utf-8", xml_declaration=True)
     return xml, {"playlists": counts["playlists"], "songs": len(ids), "skipped": len(set(skipped))}
 
 
+def top_folder_name(st, conn) -> str:
+    name = (db.get_setting(conn, "library_name") or (st.library.name if st.library else "") or "").strip()
+    return f"DJ Crate · {name}" if name else "DJ Crate"
+
+
+def folder_copy_plan(st, conn) -> tuple[list[tuple[Path, Path]], dict]:
+    """For Export → Rekordbox → Copy the songs to a folder: (source, path in the folder) for every song
+    the XML would include, and song id -> path in the folder. Same names as downloads, settled once."""
+    from . import library
+    rows = conn.execute(f"SELECT * FROM tracks t WHERE t.download_status = 'done' AND {songs_sql(include_hidden(conn))} ORDER BY t.id").fetchall()
+    plan, owners = [], {}
+    for t in rows:
+        src = st.abs_path(t["file_rel_path"])
+        if src is None or not src.is_file():
+            continue
+        if src not in owners:   # two songs on one file: one copy, both point at it
+            plan.append((src, Path("Music") / f"{library.safe_filename(t['title'], t['artists'])}{src.suffix.lower()}"))
+        owners.setdefault(src, []).append(t["id"])
+    settled = library.settle_names(plan)
+    where = {}
+    for src, rel in settled:
+        for tid in owners.get(src, []):
+            where.setdefault(tid, rel)
+    return settled, where
+
+
+def write_folder_export(st, conn, dest: Path, where: dict) -> dict:
+    """The XML for a folder of copies, written into that folder, pointing at the copies."""
+    data, summary = build_export(st, conn, locations={tid: dest / rel for tid, rel in where.items()})
+    path = dest / EXPORT_NAME
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+    return {**summary, "xml": str(path)}
+
+
 def export_path(st=None) -> Path:
-    return (st or state).library / EXPORT_NAME
+    """The one file Rekordbox reads: every library on this Mac (see combined_path)."""
+    return combined_path()
+
+
+def _old_own_file(st) -> Path:
+    """Where each library used to keep its own copy (before the combined file). Removed when exporting."""
+    return st.library / OLD_EXPORT_NAME
 
 
 def write_export(st, conn) -> dict:
     """Rewrite the file only if it changed. Problems land in the summary, not as exceptions."""
     try:
         data, summary = build_export(st, conn)
-        path = export_path(st)
-        if not path.exists() or path.read_bytes() != data:
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_bytes(data)
-            os.replace(tmp, path)
+        combined = write_combined(st, data)   # the one file for every library, which Rekordbox reads
+        summary["combined"] = combined
+        if combined["changed"]:
             summary["at"] = time.time()
             summary["changed"] = True
         else:
@@ -319,12 +392,139 @@ def write_export(st, conn) -> dict:
             summary["at"] = prev.get("at") or time.time()
             summary["changed"] = False
         summary["error"] = None
+        # Only one file now, so Rekordbox can't read a stale one: the library's old copy, and the old combined name.
+        _old_own_file(st).unlink(missing_ok=True)
+        combined_path().with_name(OLD_EXPORT_NAME).unlink(missing_ok=True)
     except Exception as e:
         log.exception("Rekordbox export failed")
         prev = json.loads(db.get_setting(conn, "rekordbox_export", "{}") or "{}")
         summary = {**prev, "error": f"Couldn't write {EXPORT_NAME}: {e}"}
     db.set_setting(conn, "rekordbox_export", json.dumps(summary))
     return summary
+
+
+# ---------------------------------------------------------------- one file for every library
+
+import threading as _threading
+
+_combined_lock = _threading.Lock()
+
+
+def combined_path() -> Path:
+    """`~/Music/DJ Crate/dj_crate.xml`: every library on this Mac in one file, each in its own
+    "DJ Crate · <library>" folder, so Rekordbox keeps reading the same file whichever library you're in."""
+    from .config import LIBRARIES_DIR
+    return LIBRARIES_DIR / EXPORT_NAME
+
+
+class _Other:
+    """Just enough of a library for build_export, for a library that isn't the open one."""
+    def __init__(self, folder: Path):
+        self.library = folder
+
+    def abs_path(self, rel):
+        if not rel:
+            return None
+        p = Path(rel)
+        return p if p.is_absolute() else self.library / p
+
+
+_other_cache: dict = {}   # folder -> (when its database last changed, its export)
+
+
+def _other_export(folder: Path) -> bytes:
+    """Another library's playlists, read without opening it (read-only, no lock, nothing written).
+    Kept until its database changes, so the automatic update doesn't reread every library each time."""
+    db_path = folder / ".djcrate" / "djcrate.db"
+    stamp = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in (db_path, db_path.with_name("djcrate.db-wal")))
+    hit = _other_cache.get(folder)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    data = _read_other_export(folder)
+    _other_cache[folder] = (stamp, data)
+    return data
+
+
+def _read_other_export(folder: Path) -> bytes:
+    import sqlite3
+    db_path = folder / ".djcrate" / "djcrate.db"
+    conn = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=5)
+    conn.row_factory = sqlite3.Row
+    try:
+        return build_export(_Other(folder), conn)[0]
+    finally:
+        conn.close()
+
+
+def left_out_libraries() -> set[str]:
+    """Libraries you unticked for the Rekordbox file (Export → Rekordbox). Everything else is in it."""
+    from .config import load_config
+    return set(load_config().get("rekordbox_left_out") or [])
+
+
+def set_library_included(path: str, included: bool) -> None:
+    from .config import update_config
+    out = left_out_libraries()
+    (out.discard if included else out.add)(str(Path(path).expanduser()))
+    update_config(rekordbox_left_out=sorted(out))
+
+
+def write_combined(st, own: bytes) -> dict:
+    """Merge this library's export (`own`) with every other library in the list into combined_path().
+    Song numbers are made unique across libraries; a file two libraries share is listed once.
+    A library that can't be read (drive unplugged, made by an older DJ Crate) is left out and named."""
+    from . import libraries
+    unticked = left_out_libraries()
+    parts = [] if str(st.library) in unticked else [(st.library, own)]
+    left_out = []
+    here = st.library.resolve()
+    for item in libraries._recent():
+        folder = Path(item["path"])
+        try:
+            if str(folder) in unticked or folder.resolve() == here or not (folder / ".djcrate" / "djcrate.db").exists():
+                continue
+            parts.append((folder, _other_export(folder)))
+        except Exception as e:
+            log.warning("Left %s out of the combined Rekordbox file: %s", folder, e)
+            left_out.append(folder.name)
+    root = ET.Element("DJ_PLAYLISTS", Version="1.0.0")
+    ET.SubElement(root, "PRODUCT", Name="DJ Crate", Version=__version__, Company="")
+    coll = ET.SubElement(root, "COLLECTION")
+    tops, by_location, next_id = [], {}, 1
+    for _, data in parts:
+        doc = ET.fromstring(data)
+        renumber = {}
+        for t in doc.find("COLLECTION"):
+            loc = t.get("Location")
+            if loc in by_location:   # the same file in two libraries: one entry
+                renumber[t.get("TrackID")] = by_location[loc]
+                continue
+            new = str(next_id)
+            next_id += 1
+            renumber[t.get("TrackID")] = by_location[loc] = new
+            t.set("TrackID", new)
+            coll.append(t)
+        top = doc.find("PLAYLISTS/NODE/NODE")
+        if top is None:
+            continue
+        for ref in top.iter("TRACK"):
+            ref.set("Key", renumber.get(ref.get("Key"), ref.get("Key")))
+        tops.append(top)
+    coll.set("Entries", str(len(coll)))
+    playlists = ET.SubElement(root, "PLAYLISTS")
+    r = ET.SubElement(playlists, "NODE", Type="0", Name="ROOT", Count=str(len(tops)))
+    r.extend(tops)
+    ET.indent(root)
+    xml = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    path = combined_path()
+    with _combined_lock:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        changed = not path.exists() or path.read_bytes() != xml
+        if changed:
+            tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+            tmp.write_bytes(xml)
+            os.replace(tmp, path)
+    return {"path": str(path), "libraries": len(tops), "left_out": left_out, "changed": changed}
 
 
 def status(conn) -> dict:
@@ -336,6 +536,8 @@ def status(conn) -> dict:
         "in_xml": imp.get("in_xml", 0), "error": imp.get("error"),
         "mytags": conn.execute("SELECT count(*) FROM tracks WHERE rekordbox_mytags IS NOT NULL AND rekordbox_mytags <> '[]'").fetchone()[0],
         "export": {"on": db.get_setting(conn, "rekordbox_export_on") == "1", "path": str(export_path()),
+                   "include_hidden": include_hidden(conn),
+                   "combined": {**(exp.get("combined") or {}), "path": str(combined_path())},
                    "at": exp.get("at"), "playlists": exp.get("playlists", 0), "songs": exp.get("songs", 0),
                    "skipped": exp.get("skipped", 0), "error": exp.get("error")},
     }

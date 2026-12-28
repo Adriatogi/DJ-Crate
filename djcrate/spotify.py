@@ -10,6 +10,8 @@ only returned for playlists you own or collaborate on.
 """
 
 import base64
+import datetime as dt
+import email.utils
 import hashlib
 import json
 import logging
@@ -44,6 +46,23 @@ _me_cache: dict = {}
 
 class SpotifyError(AppError):
     pass
+
+
+def _retry_after(value: str | None, default: int = 5) -> int:
+    """Seconds from a Retry-After header: a number, or an HTTP date; anything else waits `default`."""
+    if not value:
+        return default
+    try:
+        return max(0, int(value.strip()))
+    except ValueError:
+        pass
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=dt.timezone.utc)
+        return max(0, int((when - dt.datetime.now(dt.timezone.utc)).total_seconds()))
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return default
 
 
 def redirect_uri(port: int) -> str:
@@ -227,9 +246,7 @@ class Client:
             raise SpotifyError("spotify_down", f"Spotify had a problem ({r.status_code}). Try again shortly.", 502)
         self.tokens = _store_token_response(self.client_id, r.json(), self.tokens, self.owner)
 
-    def get(self, path: str, params: dict | None = None, patient: bool = True) -> dict:
-        """patient=False (background extras like artist pictures): on "slow down" (429), give up at
-        once with the wait Spotify asked for (SpotifyError.retry_after) instead of sleeping and retrying."""
+    def get(self, path: str, params: dict | None = None) -> dict:
         url = path if path.startswith("http") else API + path
         refreshed = False
         for attempt in range(6):
@@ -253,12 +270,7 @@ class Client:
                 clear_tokens(self.client_id, self.owner)
                 raise SpotifyError("revoked", "You've been logged out of Spotify. Log in again — your crates are safe.", 401)
             if r.status_code == 429:
-                asked = int(r.headers.get("Retry-After", "5") or 5)
-                if not patient:
-                    err = SpotifyError("rate_limited", "Spotify asked DJ Crate to slow down. It tries again later.", 429)
-                    err.retry_after = asked
-                    raise err
-                wait = min(asked, 60)
+                wait = min(_retry_after(r.headers.get("Retry-After")), 60)
                 log.info("Spotify rate limit; waiting %ss", wait)
                 progress["text"] = f"Spotify asked us to slow down — waiting {wait}s…"
                 time.sleep(wait)

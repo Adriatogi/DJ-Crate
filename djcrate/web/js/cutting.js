@@ -6,104 +6,136 @@ import { del, get, patch, post, put } from "./api.js";
 import { Board, noteBody, songBody } from "./board.js";
 import { songCard } from "./detail.js";
 import { songPicker } from "./pickers.js";
+import { DRAG_TYPE, songBrowser } from "./songbrowser.js";
 import { emit, on, readOnly } from "./store.js";
 import { confirmDialog, debounce, errorToast, fill, h, toast } from "./ui.js";
 
 const COL_W = 560, ROW_H = 112, MIX_ROW_H = 150;
 
 let center = Number(localStorage.getItem("djc.cut.center")) || null;
+on("library-switched", () => { center = null; queueLayout.drop(); });
 let depth = Number(localStorage.getItem("djc.cut.depth")) || 1;
-let onlyConnected = localStorage.getItem("djc.cut.connected") === "1";
 let data = null;        // last /api/cutting/board
 let board = null;
+let browser = null;     // the song list on the left
 let sideSong = null;    // song shown in the right panel
 let pendingEdit = null; // mix id whose note should open for editing after reload
-const root = () => document.getElementById("view-cutting");
+let loadSeq = 0;        // only the newest loadBoard() may draw
+// Boards borrows this screen (while it's being built next to the old tab): draw into `el`, or back home with null.
+let host = null;
+const home = () => document.getElementById("view-cutting");
+const root = () => host || home();
+export function mountCutting(el) {
+  const from = root(), to = el || home();
+  host = el || null;
+  if (from !== to) to.replaceChildren(...from.childNodes);
+}
 
 // Another tab asked for a song's board (e.g. a linked sample on a Crates card).
 on("cutting-focus", (id) => { if (root().querySelector(".cutting-main")) focus(id); else { center = id; localStorage.setItem("djc.cut.center", id); } });
 
 export async function showCutting() {
   if (!root().querySelector(".cutting-main")) build();
-  await loadList();
+  await browser.refresh();   // crates and scenes may have changed since last time
   if (center) await loadBoard({ fit: true });
   else renderEmpty();
 }
 
 function build() {
-  const search = h("input", { type: "search", placeholder: "Search songs…" });
-  search.addEventListener("input", debounce(() => loadList(search.value), 200));
-  const filter = h("div", { class: "seg" },
-    h("button", { class: onlyConnected ? "on" : "", onclick: () => setFilter(true) }, "Has mixes"),
-    h("button", { class: onlyConnected ? "" : "on", onclick: () => setFilter(false) }, "All songs"));
+  browser = songBrowser({
+    onOpen: (t) => focus(t.id),
+    onAdd: (t) => (center ? addToBoard(t.id) : focus(t.id)),
+    activeId: () => center,
+    hint: "Click to open its board · drag it onto the open board, or double-click to add it there",
+    emptyMixes: "No mixes yet. Pick All Songs, open one, and drag from its ● to another song.",
+  });
+  browser.el.classList.add("cutting-list");
   fill(root(),
-    h("aside", { class: "cutting-list" },
-      h("div", { class: "head" }, search, filter),
-      h("div", { class: "songs", id: "cut-songs" })),
+    browser.el,
     h("section", { class: "cutting-main" },
       h("div", { class: "cutting-bar", id: "cut-bar" }),
       h("div", { class: "board-wrap", id: "cut-board-wrap" },
         h("div", { id: "cut-board", style: { flex: "1", display: "flex", minHeight: "0" } }),
         h("div", { class: "board-toolbar", id: "cut-toolbar" }),
-        h("div", { class: "board-help" }, "Drag from a song's ● to connect · double-click a song to open its board · Delete removes the selected wire or note"))),
+        h("div", { class: "board-help" }, "Drag songs here from the list · drag from ● to connect · drag on empty space to select several (Shift adds) · scroll or Space+drag to move around · Delete removes the selected wire, note or dropped song"))),
     h("aside", { class: "cutting-side", id: "cut-side" }));
   board = new Board(document.getElementById("cut-board"), {
     onConnect, onMove: queueLayout, onDelete, onSelect, onOpen,
   });
+  wireDrop(document.getElementById("cut-board-wrap"));
 }
 
-function setFilter(v) {
-  onlyConnected = v;
-  localStorage.setItem("djc.cut.connected", v ? "1" : "0");
-  root().querySelectorAll(".cutting-list .seg button").forEach((b, i) => b.classList.toggle("on", (i === 0) === v));
-  loadList(root().querySelector(".cutting-list input").value);
+// Songs dragged from the list: onto an empty board it opens that song's board; onto an open board it's
+// placed where you drop it, ready to connect (it stays on this board until you select it and press Delete).
+
+function wireDrop(wrap) {
+  const ours = (e) => e.dataTransfer.types.includes(DRAG_TYPE);
+  wrap.addEventListener("dragover", (e) => {
+    if (!ours(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    wrap.classList.add("drop-target");
+  });
+  wrap.addEventListener("dragleave", (e) => { if (!wrap.contains(e.relatedTarget)) wrap.classList.remove("drop-target"); });
+  wrap.addEventListener("drop", async (e) => {
+    if (!ours(e)) return;
+    e.preventDefault();
+    wrap.classList.remove("drop-target");
+    const id = Number(e.dataTransfer.getData(DRAG_TYPE));
+    if (!id) return;
+    if (!center || !data) return focus(id);
+    if (id === center) return;
+    const at = board.toBoard(e.clientX, e.clientY);
+    addToBoard(id, { x: at.x - 110, y: at.y - 30 });
+  });
 }
 
-async function loadList(q = "") {
+// Put a song on the open board, unconnected (where it was dropped, or next to the others).
+async function addToBoard(id, at = null) {
+  if (id === center) return;
+  if (data?.songs.some((s) => s.id === id)) return toast("That song is already on this board.", { type: "info" });
+  if (readOnly()) return toast("This library is read-only.", { type: "warn" });
   try {
-    const { songs } = await get(`/api/cutting/songs?q=${encodeURIComponent(q)}&connected=${onlyConnected ? 1 : 0}`);
-    const list = document.getElementById("cut-songs");
-    if (!songs.length) {
-      fill(list, h("div", { class: "muted small", style: { padding: "12px" } },
-        onlyConnected ? "No mixes yet. Switch to All songs, pick one, and drag from its ● to another song." : "No songs."));
-      return;
-    }
-    fill(list, songs.map((s) => h("div", {
-      class: `nav-item${s.id === center ? " active" : ""}`, onclick: () => focus(s.id),
-    },
-      s.cover_url ? h("img", { class: "cover", src: s.cover_url, alt: "" }) : h("div", { class: "cover placeholder" }, "♪"),
-      h("div", { class: "name" },
-        h("div", { class: "name" }, s.title),
-        h("div", { class: "stats" }, [s.artists, s.mixes ? `${s.mixes} mix${s.mixes === 1 ? "" : "es"}` : null, s.samples ? `${s.samples} sample${s.samples === 1 ? "" : "s"}` : null].filter(Boolean).join(" · "))))));
-  } catch (e) {
-    if (e.code !== "library_unavailable") errorToast(e);
-  }
+    await queueLayout.flush();
+    await post(`/api/cutting/board/${center}/songs`, { track_id: id, ...(at || {}) });
+    await loadBoard();
+  } catch (err) { errorToast(err); }
+}
+
+// The list on the left (also shows which song's board is open, and the mix counts).
+function loadList() {
+  return browser?.reload();
 }
 
 export function focus(trackId) {
+  queueLayout.flush(); // dragged positions belong to the board we're leaving
   center = trackId;
   localStorage.setItem("djc.cut.center", trackId);
   sideSong = null;
   root().querySelectorAll("#cut-songs .nav-item").forEach((n) => n.classList.remove("active"));
   loadBoard({ fit: true });
-  loadList(root().querySelector(".cutting-list input")?.value || "");
+  loadList();
 }
 
 function renderEmpty() {
-  fill(document.getElementById("cut-bar"), h("h2", { style: { margin: 0, fontSize: "16px" } }, "Cutting"));
+  fill(document.getElementById("cut-bar"), h("h2", { style: { margin: 0, fontSize: "16px" } }, "Song boards"));
   board.setData({ nodes: [], edges: [] });
   fill(document.getElementById("cut-side"),
     h("div", { class: "cutting-empty" }, h("div", {},
-      h("h3", {}, "Pick a song"),
+      h("h3", {}, "Pick a song, or drag one onto the board"),
       h("p", {}, "Every song has its own board: what it mixes into, what mixes into it, and what it samples."))));
 }
 
 // ------------------------------------------------ board data → nodes
 
 async function loadBoard({ fit = false } = {}) {
+  const seq = ++loadSeq;
   try {
-    data = await get(`/api/cutting/board/${center}?depth=${depth}`);
+    const d = await get(`/api/cutting/board/${center}?depth=${depth}`);
+    if (seq !== loadSeq) return; // a newer request won
+    data = d;
   } catch (e) {
+    if (seq !== loadSeq) return;
     if (e.status === 404) { center = null; localStorage.removeItem("djc.cut.center"); return renderEmpty(); }
     return errorToast(e);
   }
@@ -199,7 +231,7 @@ async function newMix(inIds, outIds, at = null) {
     if (at) await put(`/api/cutting/board/${center}/layout`, { positions: [{ kind: "mix", id: m.id, x: at.x - 110, y: at.y - 40 }] });
     pendingEdit = m.id;
     await loadBoard();
-    loadList(root().querySelector(".cutting-list input").value);
+    loadList();
     emit("refresh-sidebar");
   } catch (e) { errorToast(e); }
 }
@@ -254,7 +286,7 @@ async function deleteMix(m) {
   try {
     const { snapshot } = await del(`/api/mixes/${m.id}`);
     await loadBoard();
-    loadList(root().querySelector(".cutting-list input").value);
+    loadList();
     toast("Mix deleted.", { timeout: 10000, action: { label: "Undo", fn: async () => { await post("/api/mixes/restore", { snapshot }); loadBoard(); } } });
   } catch (e) { errorToast(e); }
 }
@@ -264,6 +296,11 @@ async function onDelete(sel) {
   if (sel.type === "node") {
     const { kind, id } = parse(sel.key);
     if (kind === "mix") return deleteMix(data.mixes.find((m) => m.id === id));
+    if (data.songs.find((s) => s.id === id)?.added) {   // dropped here and not connected yet: take it off this board
+      try { await del(`/api/cutting/board/${center}/songs/${id}`); await loadBoard(); } catch (e) { errorToast(e); }
+      return;
+    }
+    if (sel.many || id === center) return;   // several selected: the connected songs just stay (no notice for each)
     return toast("Songs stay in your library. To unhook one, select its wire and press Delete.", { type: "info" });
   }
   const [kind, a, b] = sel.key.split(":");
@@ -309,22 +346,29 @@ function onSelect(sel) {
   }
 }
 
+// Positions are saved per song board, so remember which board each drag happened on.
 const queueLayout = (() => {
-  const pending = new Map();
+  const pending = new Map(); // center id -> Map(node key -> position)
   const flush = debounce(async () => {
-    const positions = [...pending.values()];
+    const batches = [...pending];
     pending.clear();
-    try { await put(`/api/cutting/board/${center}/layout`, { positions }); } catch (e) { errorToast(e); }
+    for (const [boardId, byKey] of batches) {
+      try { await put(`/api/cutting/board/${boardId}/layout`, { positions: [...byKey.values()] }); } catch (e) { errorToast(e); }
+    }
   }, 400);
-  return (node, x, y) => {
+  const queue = (node, x, y) => {
     const { kind, id } = parse(node.key);
-    pending.set(node.key, { kind, id, x, y });
+    if (!pending.has(center)) pending.set(center, new Map());
+    pending.get(center).set(node.key, { kind, id, x, y });
     flush();
   };
+  queue.flush = () => (pending.size ? flush.flush() : Promise.resolve());
+  queue.drop = () => pending.clear();   // switched library: those positions belong to the other one
+  return queue;
 })();
 
 async function resetLayout() {
-  try { await del(`/api/cutting/board/${center}/layout`); loadBoard({ fit: true }); } catch (e) { errorToast(e); }
+  try { await queueLayout.flush(); await del(`/api/cutting/board/${center}/layout`); loadBoard({ fit: true }); } catch (e) { errorToast(e); }
 }
 
 // ------------------------------------------------ side panel: the song card (same one as Crates)
@@ -346,7 +390,7 @@ async function renderSide(trackId) {
     onSaved: () => loadBoard(),
     onSamplesChange: async () => {
       await loadBoard();
-      loadList(root().querySelector(".cutting-list input").value);
+      loadList();
     },
   }));
 }

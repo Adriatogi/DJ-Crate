@@ -76,9 +76,15 @@ export function exportProgress(s) {
   watchExport = false;
   if (job.error) { toast(`Export failed: ${job.error}`, { type: "error", timeout: 10000 }); return; }
   const r = job.result || {};
+  if (r.after_error) toast(`The songs were copied, but dj_crate.xml couldn't be written: ${r.after_error}`, { type: "error", timeout: 12000 });
   const missing = (r.missing?.length ? ` ${r.missing.length} missing file${r.missing.length === 1 ? "" : "s"} skipped.` : "")
-    + (r.already_there ? ` ${r.already_there} already there from a previous export.` : "");
-  toast(`Exported ${r.copied} song${r.copied === 1 ? "" : "s"}.${missing}`, {
+    + (r.already_there ? ` ${r.already_there} already there from a previous export.` : "")
+    + (r.failed?.length ? ` ${r.failed.length} couldn't be exported (${r.failed[0].file}: ${r.failed[0].reason}${r.failed.length > 1 ? "…" : ""}).` : "")
+    + (r.kept_as_is?.length ? ` ${r.kept_as_is.length} 32-bit float WAV${r.kept_as_is.length === 1 ? "" : "s"} kept as WAV (AIFF can't hold it).` : "")
+    + (r.rekordbox ? ` In Rekordbox, open the folder's dj_crate.xml (Preferences → Advanced → rekordbox xml).` : "");
+  const file = r.path?.endsWith(".djcrate") ? r.path.split("/").pop() : null;
+  toast(file ? `Saved “${file}”: ${r.counts?.songs ?? 0} songs${r.counts?.music_files ? ` with ${r.counts.music_files} music files` : ""}.${r.missing?.length ? ` ${r.missing.length} songs' files were missing (left out).` : ""}`
+    : `Exported ${r.copied} song${r.copied === 1 ? "" : "s"}.${missing}`, {
     type: "success", timeout: 10000, actions: [{ label: "Show in Finder", fn: () => post("/api/reveal", { target: "export" }).catch(errorToast) }],
   });
 }

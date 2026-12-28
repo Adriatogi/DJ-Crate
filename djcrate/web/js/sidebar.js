@@ -29,9 +29,40 @@ export function renderSidebar() {
     h("span", { class: "count" }, ["check_version", "missing", "clean_versions", "no_crate", "edits", "no_artist", "hidden", "trash"].includes(s.key) && !s.count ? "" : s.count),
   );
   // Hidden and Trash sit at the end of the same list, after a divider. Songs there don't count anywhere else.
-  const bins = (data.bins || []).map(item);
+  // Hidden crates are listed under Hidden.
+  const hiddenCrates = (data.hidden_crates || []).map((c) => h("div", {
+    class: `nav-item hidden-crate${store.view === `crate:${c.id}` ? " active" : ""}`, title: "A hidden crate. Open it, then Show crate to bring it back.",
+    onclick: () => emit("select-view", `crate:${c.id}`),
+  }, h("span", { class: "icon" }, c.kind === "folder" ? "📁" : "♪"), h("span", { class: "name" }, c.name), h("span", { class: "count" }, c.songs)));
+  const bins = (data.bins || []).flatMap((b) => (b.key === "hidden" ? [item(b), ...hiddenCrates] : [item(b)]));
   document.getElementById("smart-list").replaceChildren(...data.smart.map(item), ...(bins.length ? [h("div", { class: "nav-sep" }), ...bins] : []));
-  document.getElementById("tree").replaceChildren(...data.tree.map(renderNode));
+  const q = fold(document.getElementById("crate-search")?.value.trim());
+  const tree = q ? filterTree(data.tree, q) : data.tree;
+  document.getElementById("tree").replaceChildren(...(tree.length ? tree.map((c) => renderNode(c, !!q))
+    : [h("p", { class: "muted small", style: { padding: "4px 14px" } }, q ? "No crate matches." : "")]));
+}
+
+// ---- Search crates by name: keep matches, and the folders they're in (shown open while searching).
+const fold = (t) => (t || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+function filterTree(nodes, q) {
+  const out = [];
+  for (const c of nodes) {
+    const kids = filterTree(c.children || [], q);
+    const hit = fold(c.name).includes(q);
+    if (hit || kids.length) out.push({ ...c, match: hit, children: hit && !kids.length ? c.children : kids });
+  }
+  return out;
+}
+
+export function initCrateSearch() {
+  const input = document.getElementById("crate-search");
+  if (!input) return;
+  input.addEventListener("input", renderSidebar);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); input.value = ""; renderSidebar(); input.blur(); }
+    if (e.key === "Enter") document.querySelector("#tree .nav-item[data-match]")?.click();   // the first match, not a folder shown only for its contents
+  });
 }
 
 function statsLine(c) {
@@ -40,20 +71,20 @@ function statsLine(c) {
   return `${s.downloaded}/${s.total} ↓`;
 }
 
-function renderNode(c) {
+function renderNode(c, searching = false) {
   const isFolder = c.kind === "folder";
-  const isCollapsed = collapsed.has(c.id);
+  const isCollapsed = !searching && collapsed.has(c.id);   // while searching, folders with matches are open
   const icon = isFolder ? (isCollapsed ? "📁" : "📂") : c.kind === "spotify" ? h("span", { class: "spotify-dot", title: "Imported from Spotify" }) : "♪";
   const item = h("div", {
     class: `nav-item${store.view === `crate:${c.id}` ? " active" : ""}`,
     draggable: "true",
-    dataset: { id: c.id, kind: c.kind },
+    dataset: { id: c.id, kind: c.kind, ...(searching && c.match ? { match: "1" } : {}) },
     onclick: () => emit("select-view", `crate:${c.id}`),
   },
     h("span", {
       class: "caret",
       onclick: (e) => {
-        if (!isFolder) return;
+        if (!isFolder || searching) return;   // folders stay open while searching
         e.stopPropagation();
         isCollapsed ? collapsed.delete(c.id) : collapsed.add(c.id);
         saveCollapsed();
@@ -72,7 +103,7 @@ function renderNode(c) {
   wireDnD(item, c);
   const wrap = h("div", {}, item);
   if (isFolder && !isCollapsed && c.children.length) {
-    wrap.append(h("div", { class: "tree-children" }, c.children.map(renderNode)));
+    wrap.append(h("div", { class: "tree-children" }, c.children.map((k) => renderNode(k, searching))));
   }
   return wrap;
 }
@@ -83,10 +114,25 @@ export function crateMenu(anchor, c) {
     items.push({ label: "New crate inside…", fn: () => newCrate("crate", c.id) });
     items.push({ label: "New folder inside…", fn: () => newCrate("folder", c.id) });
   }
-  if (c.kind === "spotify") items.push({ label: "↻ Re-sync from Spotify", fn: () => emit("resync", c.id) });
+  if (c.kind === "spotify") items.push({ label: "↻ Re-sync crate", fn: () => emit("resync", c.id) });
   items.push({ label: "Export as folder…", fn: () => exportCrateFolder(c) });
+  items.push({ label: c.kind === "folder" ? "Hide folder" : "Hide crate", fn: () => hideCrate(c, true) });
   items.push("-", { label: c.kind === "folder" ? "Delete folder…" : "Delete crate…", danger: true, fn: () => deleteCrate(c) });
   menu(anchor, items);
+}
+
+// Hide a crate or folder (its songs go to Hidden, unless they're also in a crate you still see), or show it again.
+export async function hideCrate(c, hidden) {
+  try {
+    const r = await post(`/api/crates/${c.id}/hide`, { hidden });
+    toast(hidden
+      ? `Hid “${c.name}”${r.songs_hidden ? ` and ${r.songs_hidden} song${r.songs_hidden === 1 ? "" : "s"}` : ""}.` +
+        (r.songs_kept ? ` ${r.songs_kept} stay visible because they're also in another crate.` : "") + " Find it under Hidden."
+      : `“${c.name}” is back${r.songs_shown ? `, with ${r.songs_shown} song${r.songs_shown === 1 ? "" : "s"}` : ""}.`,
+    { type: "success", timeout: 7000, actions: [{ label: "Undo", fn: () => hideCrate(c, !hidden) }] });
+    emit("refresh-sidebar");
+    emit("refresh-tracks");
+  } catch (e) { errorToast(e); }
 }
 
 export async function newCrate(kind = "crate", parentId = null) {
@@ -194,6 +240,7 @@ function siblingsOf(c) {
 }
 
 export function initSidebar() {
+  initCrateSearch();
   document.getElementById("btn-new-crate").onclick = () => newCrate("crate");
   document.getElementById("btn-new-folder").onclick = () => newCrate("folder");
   const root = document.getElementById("tree-root-drop");

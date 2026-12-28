@@ -37,5 +37,6 @@ export function flatCrates(nodes = store.sidebar?.tree || [], prefix = "") {
 }
 
 export function findCrate(id) {
-  return flatCrates().find((c) => c.id === id) || null;
+  return flatCrates().find((c) => c.id === id)
+    || (store.sidebar?.hidden_crates || []).map((c) => ({ ...c, hidden: true, children: [] })).find((c) => c.id === id) || null;
 }

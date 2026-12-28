@@ -70,7 +70,7 @@ function readyPaneDrop() {
     const scene = state.data?.scenes.find((x) => x.id === sceneId);
     const a = state.data?.artists.find((x) => x.id === id);
     if (a?.scenes.some((x) => x.id === sceneId)) { toast(`${a.name} is already in ${scene?.name || "this scene"}.`); return; }
-    await setMember(sceneId, id, true);
+    try { await setMember(sceneId, id, true); } catch (err) { errorToast(err); return; }
     toast(`Added ${a?.name || "the artist"} to ${scene?.name || "the scene"}.`, { type: "success" });
     await loadList();
     renderArtistHead();
@@ -151,7 +151,7 @@ function renderList() {
       e.preventDefault();
       const a = d.artists.find((x) => x.id === id);
       if (a?.scenes.some((x) => x.id === s.id)) { toast(`${a.name} is already in ${s.name}.`); return; }
-      await setMember(s.id, id, true);
+      try { await setMember(s.id, id, true); } catch (err) { errorToast(err); return; }
       toast(`Added ${a?.name || "the artist"} to ${s.name}.`, { type: "success" });
       await loadList();
       if (state.selected === `scene:${s.id}` || state.selected === `artist:${id}`) { renderArtistHead(); emit("refresh-tracks"); }
@@ -257,7 +257,14 @@ function sceneMenu(anchor, s) {
   ]);
 }
 
-const setMember = (sceneId, artistId, member) => post(`/api/scenes/${sceneId}/artists`, { artist_id: artistId, member }).catch(errorToast);
+// Throws on failure: callers show the error (and don't toast success).
+const setMember = (sceneId, artistId, member) => post(`/api/scenes/${sceneId}/artists`, { artist_id: artistId, member });
+// Change a membership from a menu or chip, then redraw.
+const changeMember = async (sceneId, artistId, member) => {
+  try { await setMember(sceneId, artistId, member); } catch (e) { errorToast(e); return; }
+  renderArtistHead();
+  loadList();
+};
 
 async function exportLibrary() {
   const dest = await native.pickFolder("Folder to export the library into:");
@@ -283,7 +290,8 @@ export async function renderArtistHead() {
   try {
     if (kind === "artist") {
       const a = await get(`/api/artists/${id}`);
-      const all = (await get("/api/artists")).scenes;
+      // Scenes for "+ Scene": the list the side already loaded (it's refreshed after every scene change).
+      const all = state.data?.scenes || (await get("/api/artists")).scenes;
       if (stale()) return;
       store.viewNames[v] = a.name;
       emit("view-name", a.name);
@@ -293,16 +301,16 @@ export async function renderArtistHead() {
         h("div", { class: "grow" },
           h("div", { class: "row gap wrap" },
             a.scenes.map((s) => h("span", { class: "chip scene" }, h("button", { class: "chip-name", onclick: () => openScene(s) }, s.name),
-              h("button", { class: "chip-more", title: `Remove from ${s.name}`, onclick: () => setMember(s.id, id, false).then(() => { renderArtistHead(); loadList(); }) }, "✕"))),
+              h("button", { class: "chip-more", title: `Remove from ${s.name}`, onclick: () => changeMember(s.id, id, false) }, "✕"))),
             h("button", { class: "chip add", onclick: (e) => menu(e.currentTarget, [
-              ...all.filter((s) => !mine.has(s.id)).map((s) => ({ label: s.name, fn: () => setMember(s.id, id, true).then(() => { renderArtistHead(); loadList(); }) })),
+              ...all.filter((s) => !mine.has(s.id)).map((s) => ({ label: s.name, fn: () => changeMember(s.id, id, true) })),
               ...(all.length > mine.size ? ["-"] : []),
               { label: "New scene…", fn: async () => {
                 const name = await promptDialog("New scene", { placeholder: "Scene name", ok: "Create" });
                 if (name) { try { const r = await post("/api/scenes", { name }); await setMember(r.id, id, true); renderArtistHead(); loadList(); } catch (err) { errorToast(err); } }
               } }]) }, "+ Scene")),
           a.crates.length ? h("div", { class: "muted small", style: { marginTop: "4px" } }, "In ",
-            a.crates.map((c, i) => [i ? ", " : "", h("a", { href: "#", onclick: (e) => { e.preventDefault(); emit("select-view", `crate:${c.id}`); } }, c.name)])) : null),
+            a.crates.map((c, i) => [i ? ", " : "", h("a", { href: "#", onclick: (e) => { e.preventDefault(); emit("show-tab", "crates"); emit("select-view", `crate:${c.id}`); } }, c.name)])) : null),
         h("div", { class: "row gap" },
           a.on_spotify
             ? h("button", { class: "btn small", onclick: () => post("/api/open_url", { url: a.spotify_url }) }, "Open in Spotify")

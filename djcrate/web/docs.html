@@ -11,7 +11,7 @@
   </li>
   <li><b>Create a library.</b> One folder for all your MP3s and DJ Crate's data (it's what Rekordbox imports). The app suggests <code>~/Music/DJ Crate</code>; an external drive works too.</li>
   <li><b>Connect Spotify</b> (once, about 2 minutes, needs Spotify Premium). Settings → Spotify walks you through it: make a free app on Spotify's developer dashboard, add the redirect URI (there's a Copy button), paste its Client ID and log in. (<a href="#faq-spotify-why">why your own app?</a>) See <a href="#faq-spotify">the FAQ</a> if it complains.</li>
-  <li><b>Import a playlist.</b> <b>+ Import Spotify playlist</b> turns it into a crate with every song's title, artists, cover and length.</li>
+  <li><b>Import a playlist.</b> <b>+ Import playlist</b> (From Spotify) turns it into a crate with every song's title, artists, cover and length.</li>
   <li><b>Pick the links.</b> In <b>Needs Link</b>, click <b>Find ▾</b> on a song: the green result matches Spotify's length and has no "live", "remix" or "sped up" warnings. Or click <b>Auto-fill links</b> to fill every song that has a sure match and leave the rest for you.</li>
   <li><b>Download.</b> <b>Ready to Download → Download All.</b> Each song becomes a tagged <code>Title - Artist.mp3</code> in your library folder.</li>
   <li><b>Into Rekordbox</b> (optional): drag the library folder into Rekordbox's Collection, and see <a href="#faq-xml">the XML FAQ</a> to bring BPM, key and My Tags back.</li>
@@ -32,7 +32,7 @@
 <div class="diagram">
   <div class="box top"><b>DJ Crate</b><span>find · download · catalogue · samples · plan sets</span></div>
   <div class="lines">
-    <div class="line down"><span class="arrow">▼</span><div><b>Crates, sets, artists &amp; scenes → playlists</b><code>DJ Crate for Rekordbox.xml</code></div></div>
+    <div class="line down"><span class="arrow">▼</span><div><b>Crates, sets, artists &amp; scenes → playlists</b><code>dj_crate.xml</code></div></div>
     <div class="line up"><span class="arrow">▲</span><div><b>BPM, key &amp; My Tags</b><code>rekordbox.xml</code> (your export)</div></div>
   </div>
   <div class="box bottom"><b>Rekordbox</b><span>analyse · fix BPM &amp; grids · cues · USB · play</span></div>
@@ -43,8 +43,8 @@
   <tr><td>Spotify crates, finding links, downloading, tags</td><td>Analysis, BPM and beat-grid correcting</td></tr>
   <tr><td>Cataloguing: crates, notes, hidden and trashed songs</td><td>Cue points, hot cues, loops</td></tr>
   <tr><td>Samples (Genius / WhoSampled)</td><td>My Tags, ratings, colours</td></tr>
-  <tr><td>Cutting: how songs mix into each other</td><td>USB export for CDJs</td></tr>
-  <tr><td>Set Setter: planning sets</td><td>Actually mixing</td></tr>
+  <tr><td>Boards: how songs mix into each other, and planning sets</td><td>USB export for CDJs</td></tr>
+  <tr><td></td><td>Actually mixing</td></tr>
   <tr><td>Artists &amp; Scenes, edits &amp; remixes (with Logic Pro)</td><td></td></tr>
 </table>
 <p>Rekordbox never pulls changes by itself. DJ Crate writes and updates its file by itself (you never make or edit it); you only import the playlists in Rekordbox. BPM, key, grids and cues are <b>never</b> sent from DJ Crate to Rekordbox, so nothing in Rekordbox can be overwritten with worse data. Songs are matched by file path, so you don't get duplicates. Set it up under <a href="#" data-tab="settings">Settings → Rekordbox</a>.</p>
@@ -53,10 +53,12 @@
 <h2 id="crates">Crates</h2>
 <ul>
   <li><b>Spotify import and re-sync.</b> A playlist becomes a crate with every song's title, artists, album, cover and length. Songs removed on Spotify leave the crate; if they aren't in another crate they go to the <b>Trash</b>, with your notes and file, and come back if they return to the playlist. <b>↻ All</b> next to the import button re-syncs every Spotify crate in one go. When importing, tick <b>Hide already imported playlists</b> to see only the new ones.</li>
+  <li><b>Hide a crate or folder</b> (⋯ → Hide crate): it moves under <b>Hidden</b> in the sidebar, and its songs go to Hidden too, except songs that are also in a crate you still see. Open it there and click <b>Show crate</b> to bring it all back. Exports leave hidden crates out unless you tick <b>Include hidden crates</b>.</li>
   <li><b>Smart crates</b> fill themselves: Needs Link, Ready to Download, Downloaded, Check Version, Clean Versions, Missing Files, and <b>Not in a Crate</b> (songs in no crate at all, e.g. from a crate deleted before the Trash existed; <b>Move all to Trash</b> clears them out). You can also make your own crates and folders and drag songs into them.</li>
   <li><b>Links.</b> Paste a YouTube link, or use <b>Find</b>. It highlights the result whose length matches Spotify's and warns about Radio Edit, Live, Sped up and similar. It searches the next few songs ahead so Find opens instantly.</li>
   <li><b>Auto-fill links.</b> In any view (Needs Link, a crate, a folder), this fills in the link for each song without one from the same top 5 results Find shows, using one that's fully green: length within 3 seconds of Spotify's, the song's title and an artist in the result, and no version warnings (Remix, Live, Sped up, Clean, a live session…). When several are green it takes the official one: the artist's Topic channel, then their own channel, then an "Official Audio/Video" upload, then anything else. Songs without one stay for you to pick. <b>Undo auto-fill</b> takes back the Auto links that aren't downloaded yet, so those songs go back to Needs Link. It never replaces a link you set and never downloads: filled links get an <b>Auto</b> marker until you download or change them, so give them a quick listen and hit Download All. It searches each song fresh, one at a time (so running it again looks again), and pauses if YouTube rate-limits.</li>
   <li><b>Download progress.</b> While songs download, a bar at the top shows <i>2/3 downloaded</i> and fills up as each song finishes (hover to see which songs are downloading). A failed song shows as <i>· 1 failed</i> in red; click to see why and retry. When the run ends it says how many downloaded or failed. Click it to open Activity.</li>
+  <li><b>Add track.</b> <b>+ Add track</b> only needs where the song comes from: <b>Choose a file…</b> (MP3, AIFF or WAV), or paste a link. The title and artists are filled in from the file's tags (or its name), or from the link's video (e.g. <i>Artist - Title (Official Video)</i> becomes Artist and Title), and you can change them. You can also drag files from Finder onto a crate in the sidebar or onto the open crate's song list. A whole folder of music: <b>+ Import playlist → From a folder</b> makes it a crate (or drag the folder onto a crate); its files stay where they are. Each single file is copied into your library folder as <code>Title - Artist</code> with DJ Crate's tags; your original stays where it is. If the song is already in your library (same ISRC, or the same artists and title), a song without a file gets this one as its file, so no link is needed (it warns if the length is off from Spotify's), and a song that already has a file is just added to the crate.</li>
   <li><b>Downloads.</b> <code>Title - Artist.mp3</code>, constant 192 kbps, tagged with title, artists, album, year, ISRC, and cover art. The comment tag is left alone.</li>
   <li><b>Check Version.</b> A download more than 5 seconds off Spotify's length is probably a different version.</li>
   <li><b>BPM &amp; Key columns.</b> Sortable, filled from your Rekordbox export. Key shows both notations, like <code>8A · Am</code>.</li>
@@ -77,11 +79,14 @@
   <li>Turn it off under <b>Settings → Clean versions</b>.</li>
 </ul>
 
-<h2 id="cutting">Cutting</h2>
-<p>Every song has a board with the song in the middle. A <b>mix</b> is a note between songs, e.g. <i>Shangri-La → [loop the last 8 bars, reverb, slow it down] → Elevators</i>. Mixes are one-way. <b>Steps 1 · 2 · 3</b> reveals the songs your song connects to, then theirs. <b>Samples</b> can be text or a link to another song in your library. <b>Find samples</b> asks Genius what a song samples or was sampled in, and you tick which to keep.</p>
+<h2 id="boards">Boards</h2>
+<p>One tab for how your songs connect and for planning sets. Switch between <b>Songs</b> and <b>Sets</b> at the top. On the left is your music, like in Crates: All Songs, the songs that have mixes, your crates and folders, and your scenes. Search, then drag songs onto a board.</p>
 
-<h2 id="sets">Set Setter</h2>
-<p>Build a set as a board of songs and free-text cards, wired together through mix notes. Branch as much as you like. The bright wires are your <b>main path</b>, the set as you'd play it. <b>List</b> shows it as a running order with start times and total length, and <b>Plays for</b> sets how long each song actually plays. <b>Export as text</b> copies it out. With Rekordbox sending turned on, each set becomes a playlist in main-path order.</p>
+<h3 id="cutting">Songs: a board for every song</h3>
+<p>Every song has a board with the song in the middle. A <b>mix</b> is a note between songs, e.g. <i>Shangri-La → [loop the last 8 bars, reverb, slow it down] → Elevators</i>. Mixes are one-way. <b>Drag a song from the list</b> onto the board to open it, or, with a board open, to put it there ready to connect: drag from its ● to another song (select it and press Delete to take it off again). On any board, <b>drag on empty space</b> to draw a box and select several cards, then move or delete them together (Shift-click adds or removes one, ⌘A selects all). Scroll with two fingers, or hold Space and drag, to move around. <b>Steps 1 · 2 · 3</b> reveals the songs your song connects to, then theirs. <b>Samples</b> can be text or a link to another song in your library. <b>Find samples</b> asks Genius what a song samples or was sampled in, and you tick which to keep.</p>
+
+<h3 id="sets">Sets</h3>
+<p>Your sets are tabs along the top; <b>+ New set</b> starts one. Drag songs in from the left, or double-click one to add it to the end. Build the set as a board of songs and free-text cards, wired together through mix notes. Branch as much as you like. When you wire two songs you've already written a mix for, that mix goes in by itself (with an Undo); select the note and <b>Your mixes ▾</b> to pick another, or make it just for this set. Editing a saved mix asks whether to change it everywhere or save it as a new note. <b>Show my mixes</b> shows the mixes you've written from the last song (and the one you select) as faint cards: click or drag one in. The bright wires are your <b>main path</b>, the set as you'd play it. <b>List</b> shows it as a running order with start times and total length, and <b>Plays for</b> sets how long each song actually plays. <b>Export as text</b> copies it out. With Rekordbox sending turned on, each set becomes a playlist in main-path order.</p>
 
 <h2 id="week">A typical week</h2>
 <ol class="steps">
@@ -90,22 +95,22 @@
   <li>Paste a link for each song (or use Find), then <b>Download All</b>.</li>
   <li>Bring the new files into Rekordbox, analyse them and set cues.</li>
   <li>Re-export your collection from Rekordbox, and BPM and key appear in DJ Crate.</li>
-  <li>Note mixes and samples in Cutting as you practise.</li>
-  <li>Plan the set in Set Setter.</li>
+  <li>Note mixes and samples on song boards (Boards → Songs) as you practise.</li>
+  <li>Plan the set in Boards → Sets.</li>
   <li>Send crates, sets, artists and scenes to Rekordbox, import the playlists there and perform.</li>
 </ol>
 
 <h2 id="artists">Artists and Scenes</h2>
 <p>The <b>Artists</b> tab lists every artist on your songs. Features count: a song with three artists shows up under all three. Click an artist to see all their songs (play, Find and download work as usual), the crates they're in and their scenes.</p>
 <ul>
-  <li><b>Where artists come from:</b> songs imported from Spotify are linked by Spotify's own artist IDs, so they're exact. Songs you added yourself (Add track, Import folder, edits) are linked by name: a name that matches one artist links; one that matches several, or that looks like several artists ("A &amp; B", "A x B"), waits in <b>No Artist</b> in the sidebar, where <b>Link artists…</b> lets you pick. An edit's <b>Made by</b> counts as an artist too.</li>
+  <li><b>Where artists come from:</b> songs imported from Spotify are linked by Spotify's own artist IDs, so they're exact. Songs you added yourself (Add track, Import playlist → From a folder, files dragged in, edits) are linked by name: a name that matches one artist links; one that matches several, or that looks like several artists ("A &amp; B", "A x B"), waits in <b>No Artist</b> in the sidebar, where <b>Link artists…</b> lets you pick. An edit's <b>Made by</b> counts as an artist too.</li>
   <li><b>Songs from before artists existed</b> were worked out from their names. <b>↻ Re-sync</b> your Spotify crates to link them exactly (names with commas, like "Tyler, The Creator", come out right then).</li>
   <li><b>Scenes</b> group artists, e.g. Bay Area or Houston. An artist can be in several. Open a scene to see all its artists' songs.</li>
   <li><b>In Rekordbox</b> (with Settings → Rekordbox → Send… on), every artist and every scene is a playlist too, under <b>DJ Crate → Artists</b> and <b>DJ Crate → Scenes</b>.</li>
   <li><b>Rename</b> and <b>Merge</b> (the same artist under two names) only change DJ Crate. The songs' own artist text and their tags stay the same.</li>
   <li><b>Pictures</b> are the cover of one of the artist's songs (one they lead first). DJ Crate doesn't fetch artist photos from Spotify in the background: it only talks to Spotify when you import, re-sync or search, so your Spotify app isn't rate-limited.</li>
   <li><b>Find on Spotify</b> connects an artist you added yourself to Spotify (one search, when you click it), and uses their Spotify photo.</li>
-  <li><b>Export library as folders…</b> (Artists tab or Settings → Library) copies everything into <code>Crates/</code>, <code>Artists/</code> and <code>Scenes/</code> folders. Real copies; exporting again into the same folder skips what's already there.</li>
+  <li><b>Export… → Logic Pro</b> (or Export library as folders in the Artists tab) copies everything into <code>Crates/</code>, <code>Artists/</code> and <code>Scenes/</code> folders. Real copies; exporting again into the same folder skips what's already there.</li>
 </ul>
 <p>Nothing here suggests artists or songs to you: it only shows what's in your library.</p>
 
@@ -142,11 +147,11 @@
 <p>Songs are matched by file path. Only songs whose MP3 is in your DJ Crate library folder match, so songs Rekordbox has from other folders or drives don't count. If the number looks far too low, the XML is probably old: export it again.</p>
 
 <h3 id="faq-playlists">How do my crates, sets, artists and scenes get into Rekordbox?</h3>
-<p>Turn on <b>Send my crates, sets, artists &amp; scenes to Rekordbox</b> in <a href="#" data-tab="settings">Settings → Rekordbox</a>. DJ Crate then keeps <code>DJ Crate for Rekordbox.xml</code> in your library folder up to date by itself. One-time setup in Rekordbox:</p>
+<p>Turn on <b>Send my crates, sets, artists &amp; scenes to Rekordbox</b> in <a href="#" data-tab="settings">Settings → Rekordbox</a>. DJ Crate then keeps <code>~/Music/DJ Crate/dj_crate.xml</code> up to date by itself. It's one file for every library on this Mac, each in its own <i>DJ Crate · library</i> folder, so Rekordbox always reads the same file. One-time setup in Rekordbox:</p>
 <ol>
   <li>Preferences → Advanced → Database → rekordbox xml → Imported Library: choose that file.</li>
   <li>Preferences → View → Layout: tick “rekordbox xml” so it shows in the sidebar.</li>
-  <li>In that section, right-click a <b>folder</b> (e.g. <b>DJ Crate</b>, or just <b>Artists</b>) → <b>Import Playlist</b> to import everything inside it at once, instead of one playlist at a time. Do it again after changes. You can also play songs straight from the rekordbox xml section without importing.</li>
+  <li>In that section, right-click a <b>folder</b> (e.g. <b>DJ Crate · <i>your library</i></b>, or just <b>Artists</b>) → <b>Import Playlist</b> to import everything inside it at once, instead of one playlist at a time. Each library has its own folder, named after it, so two libraries never mix in Rekordbox. Do it again after changes. You can also play songs straight from the rekordbox xml section without importing.</li>
 </ol>
 <p>Crates become playlists, sets become playlists in main-path order, and every artist and scene gets a playlist of its downloaded songs (under DJ Crate → Artists and DJ Crate → Scenes). Only playlists are sent: never BPM, key, grids, cues, notes or tags, so nothing in Rekordbox can be overwritten. Songs are matched by file path, so there are no duplicates.</p>
 
@@ -186,5 +191,14 @@
 <p>DJ Crate keeps only YouTube, Google and SoundCloud cookies (signed in to SoundCloud Go+, downloads start from its better-quality source; they're still saved as MP3 192), in a private file on this Mac, and reads them again every few hours. Turning cookies off deletes that file.</p>
 
 <h2 id="backups">Backups and a new Mac</h2>
-<p>You need two separate backups: the <b>library folder</b> (every MP3 plus DJ Crate's data in <code>.djcrate/</code>), and <b>Rekordbox's own backup</b> (cues, grids, playlists, My Tags: File → Library → Backup Library). DJ Crate also saves its database every day, keeping the last 14, and <a href="#" data-tab="settings">Settings</a> can export and import your crates.</p>
-<p>To move to a new Mac: put the library folder at the same path, restore the Rekordbox backup, install DJ Crate and point it at the folder. Don't open the same library from two Macs at once.</p>
+<p>You need two separate backups: the <b>library folder</b> (every MP3 plus DJ Crate's data in <code>.djcrate/</code>), and <b>Rekordbox's own backup</b> (cues, grids, playlists, My Tags: File → Library → Backup Library). DJ Crate also saves its database every day, keeping the last 14, before an import it saves one more, so <b>Undo import</b> can put everything back.</p>
+<p>To move to a new Mac, either copy the library folder over (same path; restore the Rekordbox backup; install DJ Crate and point it at the folder), or use <b>Export… → DJ Crate</b> with the music included and, on the new Mac, double-click the file and choose <b>Make a new library</b>. Don't open the same library from two Macs at once.</p>
+
+<h2 id="export">Export… and DJ Crate files</h2>
+<p><b>Export…</b> (next to + Add track) asks who it's for:</p>
+<ul>
+  <li><b>Rekordbox:</b> the playlists file, with <b>Export now</b>. It's one file, <code>~/Music/DJ Crate/dj_crate.xml</code>, with <b>every library</b> on this Mac in it, each in its own <i>DJ Crate · library</i> folder: point Rekordbox at that one (Preferences → Advanced → rekordbox xml) and you never change it when you switch library. A library whose drive isn't plugged in is left out until it's back. Export now works whether or not it keeps itself up to date. <b>Copy to a folder…</b> also copies the songs into a <code>DJ Crate for Rekordbox</code> folder wherever you choose, with an XML pointing at those copies, so that folder works on another computer or a drive. Copying again only updates what changed.</li>
+  <li><b>DJ Crate:</b> a <code>.djcrate</code> file another DJ Crate can open: everything, or chosen crates and sets, with your links, notes, mixes, samples, sets, artists and scenes, and the music files (on by default; the size is shown). Never your logins, Spotify Client ID, cookies or settings.</li>
+  <li><b>Logic Pro:</b> <code>Crates/</code>, <code>Artists/</code> and <code>Scenes/</code> folders of real copies (or just chosen crates), optionally converted to AIFF. Your library keeps its own files.</li>
+</ul>
+<p><b>Opening a DJ Crate file</b> (double-click it, drag it onto the window, or <b>+ Import playlist → From a DJ Crate file</b>) first asks whether to make a <b>new library</b> from it or add it to the open one. Adding shows a review before anything changes: crates, folders and sets you both have (<b>Merge</b>, <b>Replace</b>, <b>Keep both</b> or <b>Skip</b>; "Keep both" adds the other library's name, like <i>Peak (Club Laptop)</i>), songs where the files differ (<b>Keep yours</b>, <b>Replace with theirs</b> — yours goes to the Trash — <b>Keep both</b>, or use the better quality for all), and notes you both wrote (theirs added below as <i>(Club Laptop): …</i>, or keep one). Songs are recognised by an earlier import from the same library, then the Spotify ID, then the ISRC, then artists and title; different Spotify IDs mean different songs. Your links are never replaced, and the same mix isn't added twice. Afterwards, <b>Undo import</b> puts your library back as it was.</p>

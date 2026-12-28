@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import threading
 import time
+import sqlite3
 import uuid
 from pathlib import Path
 
@@ -45,6 +46,39 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+def _same_folder(a: str, b: str) -> bool:
+    """The same folder, even typed with different capitals (Mac disks ignore case)."""
+    try:
+        return a == b or os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _still_owned(owner: Path, lib_id: str) -> bool:
+    """Does the folder that had this id still have it? If its drive is unplugged we can't tell,
+    so it counts as still there: the copy opened now gets its own id rather than taking the logins."""
+    parts = owner.parts
+    if len(parts) > 2 and parts[1] == "Volumes" and not Path("/Volumes", parts[2]).is_dir():
+        return True
+    return _holds_library_id(owner, lib_id)
+
+
+def _holds_library_id(folder: Path, lib_id: str) -> bool:
+    """Is `folder` still a library with this id? (read-only peek; unsure counts as no)"""
+    path = folder / DJ_DIR_NAME / "djcrate.db"
+    if not path.exists():
+        return False
+    try:
+        c = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1)
+        try:
+            row = c.execute("SELECT value FROM settings WHERE key = 'library_id'").fetchone()
+        finally:
+            c.close()
+        return bool(row) and row[0] == lib_id
+    except Exception:
+        return False
+
+
 class AppState:
     def __init__(self):
         self.library: Path | None = None
@@ -57,6 +91,10 @@ class AppState:
         self.app_errors: collections.deque = collections.deque(maxlen=50)
         self._lock = threading.RLock()
         self.on_opened = []  # callbacks run after a library opens successfully
+        # Bumped every time a library opens or closes. Background work notes it when it starts and
+        # drops its result if it changed, so nothing from library A is ever written into library B.
+        self.generation = 0
+        self._lock_checked = 0.0
 
     # ------------------------------------------------------------ paths
 
@@ -101,6 +139,7 @@ class AppState:
     def open(self, path: Path, *, take_over=False, read_only=False) -> None:
         with self._lock:
             self.release_lock()
+            self.generation += 1
             path = Path(path).expanduser()
             self.library = path
             self.read_only = read_only
@@ -127,35 +166,86 @@ class AppState:
                     return
 
             if not new_library:
-                conn = db.connect(self.db_path)
+                # Not SQLite at all, empty (a failed copy, a cloud placeholder) or damaged: offer the backups,
+                # never open it as a fresh empty library.
                 try:
-                    ok = db.integrity_ok(conn)
-                finally:
-                    conn.close()
+                    conn = db.connect(self.db_path)
+                    try:
+                        ok = db.integrity_ok(conn) and db.has_tracks_table(conn)
+                    finally:
+                        conn.close()
+                except sqlite3.DatabaseError:
+                    ok = False
                 if not ok:
                     self.status = "db_corrupt"
                     self.error = "The DJ Crate database in this library is damaged."
                     return
 
-            conn = db.connect(self.db_path)
-            try:
-                db.migrate(conn, backup_fn=lambda v: backup.premigration_backup(self, v))
-            except Exception as e:
-                log.exception("Migration failed")
-                self.status = "migration_failed"
-                self.error = str(e)
-                return
-            finally:
-                conn.close()
+            if read_only:
+                # Read-only never writes: no upgrade under the Mac that has it open.
+                try:
+                    conn = db.connect(self.db_path)
+                    try:
+                        behind = db.needs_migration(conn)
+                        newer = db.too_new(conn)
+                    finally:
+                        conn.close()
+                except sqlite3.DatabaseError as e:
+                    self.status, self.error = "db_corrupt", str(e)
+                    return
+                if newer:
+                    self.status, self.read_only = "migration_failed", False
+                    self.error = ("This library was changed by a newer DJ Crate in a way this version can't read. "
+                                  "Update the app.")
+                    return
+                if behind:
+                    self.status = "lock_conflict"
+                    self.lock_info = self._foreign_lock()
+                    self.read_only = False
+                    self.error = ("This version of DJ Crate needs to update the library first, which it can't do read-only. "
+                                  "Quit DJ Crate on the other Mac and open it here, or Take over.")
+                    return
+                self.status = "ok"
+                from .libraries import remember
+                remember(path)
+                log.info("Opened library %s (read_only=True)", path)
+            else:
+                if not self._open_for_writing(path):
+                    return
+        self._run_opened()
 
-            if not read_only:
-                self._write_lock()
-                self._recover_interrupted()
-                self._ensure_library_id()
-            self.status = "ok"
-            from .libraries import remember
-            remember(path)
-            log.info("Opened library %s (read_only=%s)", path, read_only)
+    def _open_for_writing(self, path: Path) -> bool:
+        """Migrate, lock, recover, id. False (with the status set) if it couldn't be opened."""
+        try:
+            conn = db.connect(self.db_path)
+        except sqlite3.DatabaseError as e:
+            self.status, self.error = "db_corrupt", str(e)
+            return False
+        try:
+            db.migrate(conn, backup_fn=lambda v: backup.premigration_backup(self, v))
+        except Exception as e:
+            log.exception("Migration failed")
+            self.status = "migration_failed"
+            self.error = str(e)
+            return False
+        finally:
+            conn.close()
+        self._write_lock()
+        try:
+            self._recover_interrupted()
+            self._ensure_library_id()
+        except sqlite3.DatabaseError as e:
+            log.exception("Library open failed")
+            self.release_lock()
+            self.status, self.error = "db_corrupt", str(e)
+            return False
+        self.status = "ok"
+        from .libraries import remember
+        remember(path)
+        log.info("Opened library %s (read_only=False)", path)
+        return True
+
+    def _run_opened(self) -> None:
         for cb in self.on_opened:
             try:
                 cb()
@@ -166,6 +256,7 @@ class AppState:
         """Back to the library picker (switching libraries)."""
         with self._lock:
             self.release_lock()
+            self.generation += 1
             self.status = "choose_library"
             self.read_only = False
             self.lock_info = None
@@ -173,11 +264,27 @@ class AppState:
             self.interrupted_jobs = 0
 
     def _ensure_library_id(self) -> None:
-        """A stable id per library, used to keep Spotify logins separate."""
+        """A stable id per library, used to keep Spotify and Genius logins (Keychain) separate.
+
+        A copied library folder carries the same id, so this Mac remembers which folder owns each id:
+        if the folder that owns it is still there, the copy is a separate library and gets its own id
+        (and logs in again). If the owner is gone, the library was moved, so it keeps its id and logins."""
+        from .config import load_config, update_config
         conn = db.connect(self.db_path)
         try:
-            if not db.get_setting(conn, "library_id"):
-                db.set_setting(conn, "library_id", uuid.uuid4().hex)
+            lib_id = db.get_setting(conn, "library_id")
+            owners = dict(load_config().get("library_ids") or {})
+            here = str(self.library.resolve())
+            owner = owners.get(lib_id) if lib_id else None
+            if lib_id and owner and not _same_folder(owner, here) and _still_owned(Path(owner), lib_id):
+                log.info("Library %s is a copy of %s: giving it its own id (separate logins)", here, owner)
+                lib_id = None
+            if not lib_id:
+                lib_id = uuid.uuid4().hex
+                db.set_setting(conn, "library_id", lib_id)
+            if owners.get(lib_id) != here:
+                owners[lib_id] = here
+                update_config(library_ids=owners)
         finally:
             conn.close()
 
@@ -247,7 +354,33 @@ class AppState:
         if not self.library_reachable():
             self.status = "library_missing"
             raise AppError("library_missing", "Library not found — reconnect the drive or choose the folder.", 409)
-        return db.connect(self.db_path)
+        conn = db.connect(self.db_path)
+        if self.read_only:
+            conn.execute("PRAGMA query_only = ON")   # a safety net: nothing can write while another Mac owns it
+        return conn
+
+    def check_taken_over(self) -> bool:
+        """Did another Mac take this library over while it's open here? (checked at most every 15 s)
+        Then stop writing to it: back to the "open somewhere else" screen."""
+        if self.status != "ok" or self.read_only or time.time() - self._lock_checked < 15:
+            return False
+        self._lock_checked = time.time()
+        try:
+            info = json.loads(self.lock_path.read_text())
+        except FileNotFoundError:
+            self._write_lock()   # ours went missing (e.g. a sync tool): put it back
+            return False
+        except (json.JSONDecodeError, OSError):
+            return False
+        if info.get("host") == self.host and info.get("pid") == os.getpid():
+            return False
+        with self._lock:
+            log.warning("Library %s was taken over by %s", self.library, info.get("host"))
+            self.generation += 1
+            self.status = "lock_conflict"
+            self.lock_info = info
+            self.error = f"“{info.get('host') or 'Another Mac'}” took over this library, so this Mac stopped changing it."
+        return True
 
     def record_error(self, message: str, detail: str = "") -> None:
         self.app_errors.appendleft({"time": time.strftime("%H:%M:%S"), "message": message, "detail": detail})

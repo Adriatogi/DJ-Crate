@@ -82,9 +82,8 @@ function renderEmpty() {
       h("h3", {}, "Your library is empty"),
       h("p", {}, "Import a Spotify playlist to fill a crate with song info, then paste a YouTube link for each song."),
       h("div", { class: "row gap", style: { justifyContent: "center" } },
-        h("button", { class: "btn primary", onclick: () => emit("import-spotify") }, "+ Import Spotify playlist"),
-        h("button", { class: "btn", onclick: () => emit("add-manual") }, "+ Add a track manually"),
-        h("button", { class: "btn", onclick: () => emit("import-folder") }, "Import a folder of music")),
+        h("button", { class: "btn primary", onclick: () => emit("import-spotify") }, "+ Import playlist"),
+        h("button", { class: "btn", onclick: () => emit("add-manual") }, "+ Add track (or music you have)")),
     ];
   } else if (v.startsWith("crate:")) {
     const c = findCrate(Number(v.split(":")[1]));
@@ -188,10 +187,11 @@ export function trashWhy(tr) {
 
 function linkCell(t) {
   let saved = t.source_url || "";
+  let sending = null; // the value being PATCHed right now (paste + Enter fire save twice)
   const input = h("input", { value: saved, placeholder: "Paste YouTube link…", spellcheck: false });
   const save = async () => {
     const v = input.value.trim();
-    if (v === saved) { input.classList.remove("invalid"); return; }
+    if (v === saved || v === sending) { if (v === saved) input.classList.remove("invalid"); return; }
     if (v && !LINK_RE.test(v)) {
       input.classList.add("invalid");
       input.title = "Not a YouTube/SoundCloud/Bandcamp link — not saved";
@@ -200,13 +200,14 @@ function linkCell(t) {
     }
     input.classList.remove("invalid");
     input.title = "";
+    sending = v;
     try {
       const r = await patch(`/api/tracks/${t.id}`, { source_url: v });
       saved = v;
       r.warnings.forEach((w) => toast(w, { type: "warn", timeout: 7000 }));
       updateTrack(r.track);
       emit("refresh-sidebar");
-    } catch (e) { errorToast(e); }
+    } catch (e) { errorToast(e); } finally { if (sending === v) sending = null; }
   };
   input.addEventListener("change", save);
   input.addEventListener("paste", () => setTimeout(save, 0));
@@ -329,7 +330,7 @@ export async function relocateTrack(t) {
   } catch (e) { errorToast(e); }
 }
 
-export async function startDownloads(ids, replace = false) {
+async function startDownloads(ids, replace = false) {
   try {
     const r = await post("/api/downloads", { ids, replace });
     const parts = [];
@@ -355,7 +356,7 @@ export function updateTrack(track) {
 
 // ------------------------------------------------ selection & bulk
 
-export function syncSelection() {
+function syncSelection() {
   for (const [id, { tr }] of rows) {
     const on = selected.has(id);
     tr.classList.toggle("selected", on);
@@ -367,7 +368,6 @@ export function syncSelection() {
   all.checked = n > 0 && n === store.tracks.length;
   all.indeterminate = n > 0 && n < store.tracks.length;
   renderBulkbar();
-  emit("selection-changed");
 }
 
 function renderBulkbar() {
@@ -505,16 +505,20 @@ async function openFind(t, anchor, input) {
   if (isPopoverOpenFor(anchor)) return closePopover();
   const box = h("div", { class: "find" });
   popover(anchor, box, { align: "right" });
+  let seq = 0; // only the latest search (and its clean-version marks) may draw
   const load = async (refresh = false) => {
+    const mine = ++seq;
+    const current = () => mine === seq && box.isConnected;
     box.replaceChildren(h("div", { class: "head" }, h("span", { class: "spinner" }), ` Searching YouTube for “${t.artists} - ${t.title}”…`));
     try {
       const r = await get(`/api/tracks/${t.id}/yt_search${refresh ? "?refresh=1" : ""}`);
-      if (!box.isConnected) return;
-      renderFind(box, t, r, input, () => load(true));
+      if (!current()) return;
+      const again = () => load(true);
+      renderFind(box, t, r, input, again);
       searchAhead(t);
-      markCleanResults(box, t, r, input);
+      markCleanResults(box, t, r, input, again, current);
     } catch (e) {
-      if (!box.isConnected) return;
+      if (!current()) return;
       fill(box,
         h("div", { class: "head", style: { color: e.code === "rate_limited" ? "var(--yellow)" : "var(--red)" } },
           e.code === "rate_limited" ? `Rate-limited by YouTube. ${e.message}` : `Search failed: ${e.message}`),
@@ -528,12 +532,12 @@ async function openFind(t, anchor, input) {
 
 // After Find shows its results, ask (behind the scenes) which are the clean copy of an
 // explicit song, and mark them. Find never waits for this.
-async function markCleanResults(box, t, r, input) {
+async function markCleanResults(box, t, r, input, refresh, current) {
   let clean;
   try { clean = (await get(`/api/tracks/${t.id}/yt_search/clean`)).clean; } catch { return; }
-  if (!box.isConnected || !Object.keys(clean).length) return;
+  if (!current() || !Object.keys(clean).length) return;
   r.results.forEach((res) => { res.clean_of = clean[res.url] || null; });
-  renderFind(box, t, r, input, () => {});
+  renderFind(box, t, r, input, refresh);
 }
 
 // Quietly search the next songs in on-screen order that still need a link, so
@@ -571,7 +575,13 @@ function renderFind(box, t, r, input, refresh) {
         closePopover();
       },
     },
-      h("div", { class: "rt" }, res.title),
+      h("div", { class: "rt" },
+        // Watch it first, in the browser (the row itself still picks it).
+        h("span", {
+          class: "open-link", title: "Open this video in your browser, to check it before picking",
+          onclick: (e) => { e.stopPropagation(); post("/api/open_url", { url: res.url }); },
+        }, "Open ↗"),
+        res.title),
       h("div", { class: "rm" }, [res.channel, fmtMs(res.duration_ms)].filter(Boolean).join(" · "), lengthNote ? " · " : "", lengthNote),
       res.flags.map((f) => h("div", { class: "flagline" }, "⚠ " + f)),
       findTag(res),
@@ -586,7 +596,7 @@ function renderFind(box, t, r, input, refresh) {
       }, "Use the explicit one instead") : null);
   });
   fill(box,
-    h("div", { class: "head" }, `Results for “${r.query}” · Spotify length ${fmtMs(t.duration_ms)}. Pick the right one — green means the length matches.`),
+    h("div", { class: "head" }, `Results for “${r.query}” · Spotify length ${fmtMs(t.duration_ms)}. Pick the right one — green means the length matches. Open ↗ plays one in your browser first.`),
     items.length ? items : h("div", { class: "head" }, "No results."),
     h("div", { class: "foot" },
       r.cached_at

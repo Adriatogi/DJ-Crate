@@ -41,6 +41,7 @@ def test_fills_green_leaves_unsure_and_never_overwrites(client, lib, monkeypatch
     run_all(f)
     st = f.status()
     assert (st["running"], st["done"], st["filled"], st["unsure"]) == (False, 2, 1, 1)
+    assert [(l["id"], l["title"]) for l in st["left"]] == [(unsure, "Unsure")] and "different version" in st["left"][0]["reason"]
     t = {x["id"]: x for x in client.get("/api/tracks").json()["tracks"]}
     assert t[sure]["source_url"] == GREEN["url"] and t[sure]["link_auto"] == 1
     assert not t[unsure]["source_url"]                            # stays for you
@@ -137,3 +138,46 @@ def test_every_run_searches_fresh(lib, monkeypatch):
         f.begin([tid], "smart:needs_link")
         run_all(f)
     assert seen == [True, True]
+
+
+def test_library_switch_drops_the_queue(lib, monkeypatch):
+    calls = []
+    monkeypatch.setattr(yt_search, "search", lambda track, conn=None, refresh=False: calls.append(1) or {"results": [GREEN]})
+    f = AutoFiller(lib)
+    f.begin([add(lib, "A"), add(lib, "B")], "smart:needs_link")
+    lib.generation += 1   # another library opened: these ids are the old one's
+    assert f.step() is False and calls == [] and f.status() is None
+
+
+def test_reset_clears_queue_and_run(lib):
+    f = AutoFiller(lib)
+    f.begin([add(lib, "A")], "smart:needs_link")
+    f.reset()
+    assert f.queue == [] and f.status() is None
+    f.begin([add(lib, "B")], "smart:needs_link")   # not "busy"
+
+
+def test_why_a_song_was_left_is_said_plainly():
+    track = {"title": "T", "artists": "A", "duration_ms": 210000}
+    assert "found nothing" in autofill.why_not([], track)
+    assert "no length from Spotify" in autofill.why_not([OFF], {**track, "duration_ms": None})
+    assert "Remix" in autofill.why_not([FLAGGED], track)
+    off = {**OFF, "duration_ms": 252000, "diff_ms": 42000}
+    assert autofill.why_not([off], track) == "No result is the same length: the closest is 4:12, Spotify's is 3:30."
+
+
+def test_clean_check_and_search_ahead_wait_while_a_run_goes(lib, monkeypatch):
+    from djcrate import api
+    monkeypatch.setattr(autofill, "GAP_S", 0)
+    a, b = add(lib, "One"), add(lib, "Two")
+    monkeypatch.setattr(yt_search, "search", lambda track, conn=None, refresh=False: {"results": [GREEN]})
+    done = []
+    f = AutoFiller(lib, on_done=lambda: done.append(1))
+    monkeypatch.setattr(api.clean_checker, "hold", f.running)
+    f.begin([a, b], "smart:all")
+    assert f.running() and api.clean_checker.step() is False      # held: Auto-fill is searching
+    f.step()
+    st = f.status()
+    assert st["eta_s"] is not None and st["eta_s"] >= 0            # how long the rest should take
+    f.step()
+    assert not f.running() and done == [1]                          # finished: the others carry on

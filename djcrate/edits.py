@@ -69,6 +69,7 @@ class EditsWatcher:
     def __init__(self, state):
         self.state = state
         self.lock = threading.Lock()
+        self.scan_lock = threading.Lock()   # one scan at a time (the 5 s loop and the Edits list can both ask)
         self.seen: dict[str, tuple[str, float]] = {}   # rel path -> (signature, first seen with it)
         self.pending: dict = {"new": [], "updated": [], "unsupported": []}
         self.generation = 0      # bumped by add/ignore/refresh, so a scan already running can't bring them back
@@ -91,6 +92,10 @@ class EditsWatcher:
             return {k: len(v) for k, v in self.pending.items()}
 
     def scan(self) -> dict:
+        with self.scan_lock:
+            return self._scan()
+
+    def _scan(self) -> dict:
         root = folder(self.state)
         new, updated, unsupported = [], [], []
         with self.lock:

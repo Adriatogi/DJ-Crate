@@ -394,3 +394,61 @@ def test_music_apps_finds_daws_logic_first(tmp_path):
 def test_tutorial_logic_step_can_be_skipped(client, lib):
     ob = client.post("/api/onboarding", json={"skipped_edits": True}).json()
     assert ob["skipped_edits"] is True and ob["edits"] == 0
+
+
+def test_same_name_songs_keep_their_names_on_every_export(tmp_path):
+    from pathlib import Path
+    from djcrate import library
+    a, b = tmp_path / "a.mp3", tmp_path / "b.mp3"
+    a.write_bytes(b"a" * 10)
+    b.write_bytes(b"b" * 20)   # a different song with the same "Song - X" name
+    plan = [(a, Path("Crate/Song - X.mp3")), (b, Path("Crate/song - x.mp3")), (a, Path("Crate/Song - X.mp3"))]
+    out = tmp_path / "out"
+    for _ in range(3):
+        library.export_folder(plan, out)
+    assert sorted(p.name for p in (out / "Crate").iterdir()) == ["Song - X.mp3", "song - x (2).mp3"]
+
+
+def test_add_a_file_you_have(client, lib, make_mp3, tmp_path):
+    from djcrate import tags
+    src = make_mp3(tmp_path / "Downloads" / "Ghost - Somebody.mp3")
+    before = src.read_bytes()
+    crate = client.post("/api/crates", json={"name": "Peak"}).json()["id"]
+    peek = client.post("/api/files/peek", json={"path": str(src)}).json()
+    assert peek["name"] == "Ghost - Somebody.mp3"
+    r = client.post("/api/tracks", json={"title": "Ghost", "artists": "Somebody", "file_path": str(src), "crate_id": crate}).json()
+    t = r["track"]
+    assert r["outcome"] == "created" and t["download_status"] == "done"
+    copy = lib.library / t["file_rel_path"]
+    assert copy.parent == lib.library and copy.name == "Ghost - Somebody.mp3" and copy.is_file()
+    assert tags.read_tags(copy)["title"] == "Ghost" and src.read_bytes() == before   # the original isn't touched
+    assert [x["id"] for x in client.get(f"/api/tracks?view=crate:{crate}").json()["tracks"]] == [t["id"]]
+    # the same song again: nothing is copied, the song you have is used
+    again = client.post("/api/tracks", json={"title": "Ghost", "artists": "Somebody", "file_path": str(src)}).json()
+    assert again["outcome"] == "already_had_file" and again["track"]["id"] == t["id"]
+    assert sorted(p.name for p in lib.library.glob("*.mp3")) == ["Ghost - Somebody.mp3"]
+
+
+def test_a_file_gives_a_song_that_needs_a_link_its_file(client, lib, make_mp3, tmp_path):
+    t = client.post("/api/tracks", json={"title": "Wanted", "artists": "A"}).json()["track"]   # e.g. from Spotify, no link
+    conn = lib.conn()
+    conn.execute("UPDATE tracks SET duration_ms = 60000 WHERE id = ?", (t["id"],))
+    conn.close()
+    src = make_mp3(tmp_path / "x" / "Wanted - A.mp3")
+    r = client.post("/api/tracks/add_files", json={"paths": [str(src), str(tmp_path / "nope.txt")]}).json()
+    assert (r["created"], r["attached"]) == (0, 1) and r["track_ids"] == [t["id"]]
+    assert "shorter than the song on Spotify" in r["warnings"][0]
+    got = client.get(f"/api/tracks/{t['id']}").json()["track"]
+    assert got["download_status"] == "done" and got["file_rel_path"].endswith("Wanted - A.mp3")
+
+
+
+def test_a_dropped_folder_stays_where_it_is_and_becomes_a_crate(client, lib, make_mp3, tmp_path):
+    music = tmp_path / "Old Mixes"
+    make_mp3(music / "One - A.mp3")
+    make_mp3(music / "sub" / "Two - B.mp3")
+    r = client.post("/api/tracks/add_files", json={"paths": [str(music)]}).json()
+    assert r["created"] == 2 and len(r["new_crates"]) == 1
+    songs = client.get(f"/api/tracks?view=crate:{r['new_crates'][0]}").json()["tracks"]
+    assert sorted(t["title"] for t in songs) == ["One", "Two"]
+    assert all(str(music) in t["file_rel_path"] for t in songs) and not list(lib.library.glob("*.mp3"))   # nothing copied

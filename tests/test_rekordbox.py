@@ -208,7 +208,7 @@ def test_export_structure(client, lib):
     name = {t.get("TrackID"): t.get("Name") for t in tracks.values()}
 
     top = root.find("PLAYLISTS/NODE/NODE")
-    assert top.get("Name") == "DJ Crate"
+    assert top.get("Name") == f"DJ Crate · {lib.library.name}"   # each library gets its own folder in Rekordbox
     crates, sets = list(top)
     house, peak_n = list(crates)
     assert house.get("Type") == "0" and house[0].get("Name") == "Warmup"
@@ -363,11 +363,224 @@ def test_library_from_mains_v10_upgrades_cleanly(tmp_path, monkeypatch):
 
 
 def test_export_update_now(client, lib):
-    assert client.post("/api/rekordbox/export/now").status_code == 400          # off: say so
-    client.put("/api/rekordbox/export", json={"on": True})
     from djcrate import rekordbox
+    r = client.post("/api/rekordbox/export/now")                               # Export now works with the switch off…
+    assert r.status_code == 200 and rekordbox.export_path(lib).exists()
+    assert r.json()["export"]["on"] is False                                    # …and doesn't turn it on
+    client.put("/api/rekordbox/export", json={"on": True})
     rekordbox.export_path(lib).unlink(missing_ok=True)
     r = client.post("/api/rekordbox/export/now")
     assert r.status_code == 200 and rekordbox.export_path(lib).exists() and r.json()["export"]["at"]
     assert r.json()["changed"] is True
     assert client.post("/api/rekordbox/export/now").json()["changed"] is False     # nothing new: says so
+
+
+def test_export_drops_characters_xml_cant_hold(client, lib):
+    a = add_song(lib, "Bad\x0bTitle", rel="Bad Title.mp3", artists="A\x01B")
+    crate = client.post("/api/crates", json={"name": "Peak\x1f"}).json()["id"]
+    client.post(f"/api/crates/{crate}/tracks", json={"ids": [a]})
+    root, _ = build(lib)   # parses: one stray character no longer breaks the whole file
+    t = root.find("COLLECTION/TRACK")
+    assert (t.get("Name"), t.get("Artist")) == ("BadTitle", "AB")
+    assert any(n.get("Name") == "Peak" for n in root.iter("NODE"))
+
+
+def test_import_doesnt_take_values_from_an_unrelated_file_with_the_same_name(lib, tmp_path):
+    a = add_song(lib, "Song")                    # at the library's top level
+    b = add_song(lib, "Deep", rel="Sub/Deep.mp3")
+    xml = tmp_path / "rb.xml"
+    write_xml(xml, [("/Users/x/Downloads/Song.mp3", "128", "Am"),        # same name, someone else's file
+                    ("/A/Sub/Deep.mp3", "100", "Am"), ("/B/Sub/Deep.mp3", "90", "Am")])   # two fit: ambiguous
+    rekordbox.import_xml(lib.conn(), xml)
+    assert row(lib, a)["bpm"] is None and row(lib, b)["bpm"] is None
+    write_xml(xml, [(f"/Old/{lib.library.name}/Song.mp3", "128", "Am")])  # the library itself, moved
+    rekordbox.import_xml(lib.conn(), xml)
+    assert row(lib, a)["bpm"] == 128
+
+
+# ---------------------------------------------------------------- Export → Rekordbox → Copy the songs to a folder
+
+def copy_for_rekordbox(lib, dest):
+    from djcrate import library
+    conn = lib.conn()
+    try:
+        plan, where = rekordbox.folder_copy_plan(lib, conn)
+        out = library.export_folder(plan, dest, replace_changed=True)
+        out["rekordbox"] = rekordbox.write_folder_export(lib, conn, dest, where)
+    finally:
+        conn.close()
+    return out, ET.parse(dest / rekordbox.EXPORT_NAME).getroot()
+
+
+def test_copy_folder_xml_points_at_the_copies(client, lib, tmp_path):
+    a = add_song(lib, "R&B #1 été", rel="sub/R&B #1 été.mp3")
+    b = add_song(lib, "Plain")
+    gone = add_song(lib, "Gone")
+    (lib.library / "Gone.mp3").unlink()                       # missing file: left out
+    trashed = add_song(lib, "Trashed")
+    conn = lib.conn()
+    conn.execute("UPDATE tracks SET trashed_at = datetime('now') WHERE id = ?", (trashed,))
+    conn.close()
+    crate = client.post("/api/crates", json={"name": "Peak"}).json()["id"]
+    client.post(f"/api/crates/{crate}/tracks", json={"ids": [a, b, gone]})
+    dest = tmp_path / "usb"
+    dest.mkdir()
+    out, root = copy_for_rekordbox(lib, dest)
+    locations = [rekordbox.location_to_path(t.get("Location")) for t in root.find("COLLECTION")]
+    assert len(locations) == 2 and all(Path(p).is_file() and str(dest) in p for p in locations)   # every one inside the folder
+    assert {Path(p).name for p in locations} == {"R&B #1 été - Artist.mp3", "Plain - Artist.mp3"}  # odd names survive
+    names = {t.get("Name") for t in root.find("COLLECTION")}
+    assert "Trashed" not in names and "Gone" not in names
+    top = root.find("PLAYLISTS/NODE/NODE")
+    assert top.get("Name") == f"DJ Crate · {lib.library.name}"                    # same playlists as the normal export
+    normal, _ = build(lib)
+    assert [n.get("Name") for n in top.iter("NODE")] == [n.get("Name") for n in normal.find("PLAYLISTS/NODE/NODE").iter("NODE")]
+    rekordbox.write_export(lib, lib.conn())                                         # the Rekordbox file still points at the library
+    own = ET.parse(rekordbox.export_path(lib)).getroot()
+    assert all(str(lib.library) in rekordbox.location_to_path(t.get("Location")) for t in own.find("COLLECTION"))
+
+
+def test_copy_folder_again_copies_only_what_changed(lib, tmp_path):
+    import os
+    add_song(lib, "One")
+    add_song(lib, "Two")
+    dest = tmp_path / "usb"
+    dest.mkdir()
+    first, _ = copy_for_rekordbox(lib, dest)
+    assert first["copied"] == 2
+    again, _ = copy_for_rekordbox(lib, dest)
+    assert (again["copied"], again["already_there"]) == (0, 2)
+    src = lib.library / "One.mp3"
+    src.write_bytes(b"new version!")                                               # the song changed
+    os.utime(src, (src.stat().st_atime, src.stat().st_mtime + 5))
+    third, _ = copy_for_rekordbox(lib, dest)
+    assert third["copied"] == 1 and (dest / "Music" / "One - Artist.mp3").read_bytes() == b"new version!"
+    assert not list((dest / "Music").glob("* (2).mp3"))                             # updated in place, not a second copy
+
+
+def test_copy_folder_route_refuses_the_library_itself(client, lib):
+    r = client.post("/api/export/rekordbox_folder", json={"dest": str(lib.library)})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "inside_library"
+
+
+def test_copy_folder_never_touches_your_own_files(client, lib, tmp_path):
+    import time
+    add_song(lib, "One")
+    home = tmp_path / "home"
+    (home / "Music").mkdir(parents=True)
+    mine = home / "Music" / "One - Artist.mp3"
+    mine.write_bytes(b"my own file, not DJ Crate's")
+    client.post("/api/export/rekordbox_folder", json={"dest": str(home)})
+    for _ in range(100):
+        if not client.get("/api/status").json()["export"].get("running"):
+            break
+        time.sleep(0.05)
+    assert mine.read_bytes() == b"my own file, not DJ Crate's"                     # untouched
+    own = home / rekordbox.COPY_FOLDER
+    assert (own / "Music" / "One - Artist.mp3").is_file() and (own / rekordbox.EXPORT_NAME).is_file()
+
+
+def test_two_songs_on_one_file_get_one_copy(lib, tmp_path):
+    a = add_song(lib, "One")
+    b = add_song(lib, "Two", rel="One.mp3")                                          # the same file
+    conn = lib.conn()
+    plan, where = rekordbox.folder_copy_plan(lib, conn)
+    assert len(plan) == 1 and where[a] == where[b]
+
+
+def test_one_file_holds_every_library(client, lib, tmp_path, monkeypatch):
+    from djcrate import config, libraries
+    monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "config.json")    # just these libraries in the list
+    monkeypatch.setattr(config, "APP_SUPPORT_DIR", tmp_path)
+    first = lib.library
+    libraries.remember(first)
+    add_song(lib, "Mine")
+    shared = add_song(lib, "Shared")
+    lib.release_lock()
+    second = tmp_path / "Sam"
+    second.mkdir()
+    lib.open(second)                                                   # a second library with its own song and crate
+    b = add_song(lib, "Theirs")
+    conn = lib.conn()
+    db.set_setting(conn, "library_name", "Sam")
+    with db.tx(conn):
+        cid = conn.execute("INSERT INTO crates (name, kind) VALUES ('Peak', 'crate')").lastrowid
+        db.add_to_crate(conn, cid, [b])
+        conn.execute("INSERT INTO tracks (title, artists, file_rel_path, download_status) VALUES ('Shared', 'Artist', ?, 'done')",
+                     (str(first / "Shared.mp3"),))                      # the same file as in the first library
+    conn.close()
+    gone = tmp_path / "Unplugged"
+    (gone / ".djcrate").mkdir(parents=True)
+    (gone / ".djcrate" / "djcrate.db").write_bytes(b"not a database")
+    libraries.remember(gone)
+    lib.release_lock()
+    lib.open(first)
+    r = client.post("/api/rekordbox/export/now").json()
+    combined = r["export"]["combined"]
+    assert combined["path"] == str(config.LIBRARIES_DIR / rekordbox.EXPORT_NAME) and combined["left_out"] == ["Unplugged"]
+    root = ET.parse(combined["path"]).getroot()
+    tracks = root.find("COLLECTION")
+    ids = [t.get("TrackID") for t in tracks]
+    assert len(ids) == len(set(ids)) == 3                              # unique across libraries; the shared file once
+    assert sorted(t.get("Name") for t in tracks) == ["Mine", "Shared", "Theirs"]
+    folders = [n.get("Name") for n in root.find("PLAYLISTS/NODE")]
+    assert folders == [f"DJ Crate · {first.name}", "DJ Crate · Sam"]
+    sam_peak = next(n for n in root.iter("NODE") if n.get("Name") == "Peak")
+    key = sam_peak.find("TRACK").get("Key")
+    assert next(t for t in tracks if t.get("TrackID") == key).get("Name") == "Theirs"   # playlists point at the right songs
+    assert shared
+
+
+def test_a_library_this_version_hasnt_opened_yet_still_goes_in_the_combined_file(lib, tmp_path, monkeypatch):
+    import sqlite3
+    from djcrate import config, libraries
+    monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "config.json")
+    monkeypatch.setattr(config, "APP_SUPPORT_DIR", tmp_path)
+    first = lib.library
+    libraries.remember(first)
+    lib.release_lock()
+    old = tmp_path / "dani_library"
+    old.mkdir()
+    lib.open(old)
+    add_song(lib, "Dani's song")
+    lib.release_lock()
+    c = sqlite3.connect(old / ".djcrate" / "djcrate.db")
+    c.execute("ALTER TABLE crates DROP COLUMN hidden_at")                     # as made by an older DJ Crate
+    c.execute("ALTER TABLE tracks DROP COLUMN hidden_by_crate")
+    c.commit()
+    c.close()
+    lib.open(first)
+    out = rekordbox.write_combined(lib, rekordbox.build_export(lib, lib.conn())[0])
+    assert out["left_out"] == [] and out["libraries"] == 2
+
+
+
+def test_only_the_combined_file_is_written(lib):
+    add_song(lib, "Alpha")
+    old = lib.library / rekordbox.OLD_EXPORT_NAME
+    old.write_text("an old copy from before")                                          # what earlier versions left in the library
+    old_combined = rekordbox.combined_path().with_name(rekordbox.OLD_EXPORT_NAME)
+    old_combined.parent.mkdir(parents=True, exist_ok=True)
+    old_combined.write_text("the old combined name")
+    rekordbox.write_export(lib, lib.conn())
+    assert rekordbox.combined_path().name == "dj_crate.xml" and not old_combined.exists()
+    assert not old.exists() and rekordbox.export_path(lib) == rekordbox.combined_path() and rekordbox.combined_path().exists()
+
+
+def test_libraries_can_be_left_out_of_the_file(client, lib, tmp_path):
+    add_song(lib, "Mine")
+    first = lib.library
+    lib.release_lock()
+    test1 = tmp_path / "test-1"
+    test1.mkdir()
+    lib.open(test1)
+    add_song(lib, "Testing")
+    lib.release_lock()
+    lib.open(first)
+    libs = client.get("/api/rekordbox/libraries").json()["libraries"]
+    assert all(l["included"] for l in libs) and len(libs) == 2                     # all in, by default
+    client.put("/api/rekordbox/libraries", json={"path": str(test1), "included": False})
+    names = lambda: {t.get("Name") for t in ET.parse(rekordbox.combined_path()).getroot().find("COLLECTION")}
+    assert names() == {"Mine"}                                                     # the file follows straight away
+    client.put("/api/rekordbox/libraries", json={"path": str(test1), "included": True})
+    assert names() == {"Mine", "Testing"}

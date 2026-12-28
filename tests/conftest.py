@@ -10,6 +10,7 @@ import pytest
 _TMP = Path(tempfile.mkdtemp(prefix="djcrate-tests-"))
 os.environ["DJCRATE_APP_SUPPORT"] = str(_TMP / "support")
 os.environ["DJCRATE_LOG_DIR"] = str(_TMP / "logs")
+os.environ["DJCRATE_LIBRARIES_DIR"] = str(_TMP / "libraries")   # never ~/Music/DJ Crate
 
 import keyring  # noqa: E402
 from keyring.backend import KeyringBackend  # noqa: E402
@@ -70,6 +71,16 @@ def make_mp3(tmp_path):
         return path
 
     return make
+
+
+@pytest.fixture(autouse=True)
+def own_config(monkeypatch, tmp_path):
+    """Each test has its own settings file, library list and combined Rekordbox file."""
+    from djcrate import config
+    support = tmp_path / "_support"
+    monkeypatch.setattr(config, "APP_SUPPORT_DIR", support)
+    monkeypatch.setattr(config, "CONFIG_PATH", support / "config.json")
+    monkeypatch.setattr(config, "LIBRARIES_DIR", tmp_path / "_libraries")
 
 
 @pytest.fixture(autouse=True)

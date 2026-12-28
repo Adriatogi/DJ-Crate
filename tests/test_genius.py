@@ -168,3 +168,15 @@ def test_sampled_in_text_links_once_in_library(client):
     assert side["sampled_by"][0]["song"]["id"] == hit and side["sampled_by"][0]["track_id"] == hit
     assert client.get(f"/api/tracks/{hit}/samples").json()["samples"][0]["sample_track_id"] == me
     assert len(client.get(f"/api/cutting/board/{me}").json()["samples"]) == 1
+
+
+def test_find_song_searches_comma_names_whole():
+    asked = []
+
+    class Fake:
+        def get(self, path, params=None):
+            asked.append(params["q"])
+            return {"hits": []}
+    genius.find_song(Fake(), {"title": "See You Again (feat. Kali Uchis)", "artists": "Tyler, The Creator, Kali Uchis"})
+    genius.find_song(Fake(), {"title": "Paid", "artists": "Remble, Drakeo"})
+    assert asked == ["See You Again Tyler, The Creator", "Paid Remble"]

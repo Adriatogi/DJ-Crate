@@ -78,6 +78,11 @@ input.sel:indeterminate::after { content: "–"; color: var(--bright); font-size
   font-size: 11.5px; color: var(--muted); cursor: default; border: 1px solid var(--line);
 }
 .pill.clickable { cursor: pointer; }
+.lib-pill-path { color: var(--muted); opacity: .75; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-pill-path::before { content: "· "; }
+.lib-current { background: var(--bg-3); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }
+.lib-current .t-title { font-size: 15px; margin: 1px 0 6px; }
+.lib-path { word-break: break-all; font-size: 12px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .dot.ok { background: var(--green); }
 .dot.warn { background: var(--yellow); }
@@ -236,6 +241,7 @@ table#tracks { width: 100%; border-collapse: collapse; table-layout: fixed; } /*
 .field { margin-bottom: 10px; }
 .field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; font-weight: 600; }
 .field input, .field select { width: 100%; }
+.field input[type=checkbox], .field input[type=radio] { width: auto; flex: none; }   /* ticks stay ticks, not full-width bars */
 .kv { display: grid; grid-template-columns: 110px 1fr; gap: 4px 8px; font-size: 12px; margin: 10px 0; }
 .kv .k { color: var(--muted); }
 .kv .v { overflow-wrap: anywhere; }
@@ -286,6 +292,8 @@ table#tracks { width: 100%; border-collapse: collapse; table-layout: fixed; } /*
   position: fixed; inset: 0; background: var(--scrim); z-index: 80; display: grid; place-items: center;
 }
 #overlay { z-index: 90; background: var(--bg); }
+/* A window opened over the library picker (e.g. a DJ Crate file opened before choosing a library) stays on top of it. */
+#overlay:not([hidden]) ~ #modal-root .backdrop { z-index: 91; }
 .modal {
   background: var(--bg-2); border: 1px solid var(--line); border-radius: 12px; width: 520px; max-width: 92vw; max-height: 86vh;
   display: flex; flex-direction: column; box-shadow: 0 30px 80px var(--shadow-deep);
@@ -332,19 +340,13 @@ table#tracks { width: 100%; border-collapse: collapse; table-layout: fixed; } /*
 table.timeline { width: 100%; border-collapse: collapse; margin-top: 14px; table-layout: fixed; }
 .timeline th { text-align: left; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; padding: 6px; border-bottom: 1px solid var(--line); }
 .timeline td { padding: 6px; border-bottom: 1px solid var(--row-line); vertical-align: top; }
-.timeline tr.dragging { opacity: .4; }
-.timeline tr.drop-before td { box-shadow: inset 0 2px 0 var(--accent); }
 .timeline tr.free td { background: var(--timeline-free); }
-.timeline .handle { cursor: grab; color: var(--muted); user-select: none; text-align: center; padding-top: 10px; }
 .timeline .num { color: var(--muted); padding-top: 10px; font-variant-numeric: tabular-nums; }
 .timeline .start { font-variant-numeric: tabular-nums; color: var(--accent-2); padding-top: 10px; }
 .timeline input, .timeline textarea { width: 100%; }
 .timeline textarea { min-height: 34px; height: 34px; }
 .timeline .song { display: flex; gap: 8px; align-items: center; }
 .timeline .song .cover { width: 30px; height: 30px; }
-.add-row { display: flex; gap: 8px; margin-top: 12px; position: relative; }
-.add-row input { flex: 1; max-width: 480px; }
-.search-results { position: absolute; top: 38px; left: 0; width: 480px; z-index: 20; }
 
 /* ------------------------------------------------ settings */
 .settings { flex: 1; overflow-y: auto; padding: 22px 28px 80px; }
@@ -592,7 +594,6 @@ body.no-mytags .c-mytags, body.no-mytags .mytags-only { display: none; }
 .edit-item .edit-fields input, .edit-item .edit-fields select { width: 100%; }
 
 /* Artists tab */
-.scene-strip { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 14px; }
 .chip { display: inline-flex; align-items: center; gap: 2px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line-2);
   background: var(--bg-3); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
 .chip.active { border-color: var(--accent); background: var(--accent-tint); }
@@ -620,7 +621,6 @@ body.no-mytags .c-mytags, body.no-mytags .mytags-only { display: none; }
 }
 .artists-side .side-actions input[type=search] { width: 100%; }
 .artists-side .side-pad { padding: 8px 10px; }
-.artists-side .scene-strip { margin: 0 0 6px; }
 .artist-list { padding: 2px 6px; }
 .artist-item .artist-pic { margin-right: 2px; }
 button.nav-item { width: 100%; background: none; border: 0; color: inherit; font: inherit; text-align: left; }
@@ -634,3 +634,110 @@ button.nav-item { width: 100%; background: none; border: 0; color: inherit; font
 .scene-item .more { visibility: hidden; }
 .scene-item:hover .more, .scene-item.active .more { visibility: visible; }
 #main-pane.scene-drop { outline: 2px dashed var(--accent); outline-offset: -4px; background: var(--accent-drop); }
+.crate-search { margin: 2px 12px 6px; width: calc(100% - 24px); }
+
+/* Settings shared by every library on this Mac (everything else belongs to the open library) */
+.all-libs { display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid var(--line-2, var(--line)); border-radius: 99px; font-size: 10.5px; color: var(--muted); vertical-align: middle; white-space: nowrap; }
+
+/* Cutting: a song from the list is being dragged over the board */
+.board-wrap.drop-target { outline: 2px dashed var(--accent); outline-offset: -4px; }
+
+/* Scrollbars: thin and dark like the rest of the app, whatever macOS's "Show scroll bars" setting is
+   (with a mouse plugged in, macOS switches to always-visible bars that are light grey by default). */
+:root { color-scheme: dark; }
+::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 99px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }
+
+/* Auto-fill: the songs it left, with why */
+.autofill-left { display: flex; flex-direction: column; gap: 4px; max-height: 50vh; overflow: auto; margin-top: 8px; }
+.autofill-left .item { padding: 6px 9px; border-radius: 7px; background: var(--bg-3); }
+
+/* Find: open one result in the browser without picking it */
+.find .result .open-link { float: right; margin-left: 8px; font-size: 11px; font-weight: 500; color: var(--accent-2); text-decoration: underline; cursor: pointer; }
+.find .result .open-link:hover { color: var(--text); }
+
+/* Boards: Songs | Sets on top, then the borrowed Cutting or Set Setter screen */
+#view-boards { flex-direction: column; }
+.boards-bar { display: flex; align-items: center; gap: 14px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--bg-2); flex-shrink: 0; }
+.boards-seg button { padding: 6px 18px; font-size: 13px; font-weight: 600; }
+.boards-about { font-size: 12.5px; }
+.boards-other { margin-left: auto; font-size: 12.5px; font-weight: 600; color: var(--accent-2); }
+.boards-host { flex: 1; min-height: 0; display: flex; }
+
+/* The song list on the left of song boards and sets */
+.song-browser { width: 270px; flex-shrink: 0; border-right: 1px solid var(--line); background: var(--bg-2); display: flex; flex-direction: column; min-height: 0; }
+.song-browser .browse-head { padding: 12px 12px 8px; }
+.song-browser .browse-head input { width: 100%; }
+.song-browser .browse-sources { max-height: 42%; overflow-y: auto; padding: 0 6px 6px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
+.song-browser .browse-group { font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 8px 8px 3px; }
+.song-browser .browse-src { padding-top: 4px; padding-bottom: 4px; }
+.song-browser .browse-src .caret { width: 12px; display: inline-block; font-size: 9px; color: var(--muted); cursor: pointer; }
+.song-browser .browse-src .count { margin-left: auto; color: var(--muted); font-size: 11px; }
+.song-browser .browse-title { font-size: 11.5px; font-weight: 600; color: var(--muted); padding: 8px 12px 4px; }
+.song-browser .browse-songs { overflow-y: auto; flex: 1; padding: 0 6px 6px; }
+.song-browser .browse-song { cursor: grab; }
+.song-browser .browse-song .cover { width: 28px; height: 28px; }
+.song-browser .browse-empty { padding: 10px 8px; }
+.song-preview { padding: 10px; width: 300px; }
+.song-preview .cover { width: 44px; height: 44px; border-radius: 5px; object-fit: cover; }
+.set-editor .board-wrap.drop-target { outline: 2px dashed var(--accent); outline-offset: -4px; }
+
+/* Sets as tabs along the top of the set */
+.set-tabs { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 10px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
+.set-tab { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg-3); color: var(--text-2); cursor: pointer; white-space: nowrap; max-width: 220px; font-weight: 600; }
+.set-tab .name { overflow: hidden; text-overflow: ellipsis; }
+.set-tab .count { font-size: 11px; color: var(--muted); font-weight: 500; }
+.set-tab:hover { background: var(--bg-4); }
+.set-tab.on { border-color: var(--accent); background: var(--accent-tint); color: var(--text); }
+.set-tab.new { color: var(--accent-2); border-style: dashed; background: transparent; }
+
+/* Board: the selection box, and Space held down to move around */
+.board-marquee { position: absolute; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent); border-radius: 4px; pointer-events: none; }
+.board.can-pan { cursor: grab; }
+
+/* Sets: "Show my mixes" ghosts (your own saved mixes and samples, not in the set yet) */
+.bnode.mine-ghost { opacity: .4; border-style: dashed; cursor: copy; }
+.bnode.mine-ghost:hover { opacity: .85; }
+.mine-toggle { cursor: pointer; white-space: nowrap; }
+
+/* Files dragged in from Finder: where they'll go */
+#tree .nav-item.file-drop { outline: 2px dashed var(--accent); outline-offset: -2px; background: var(--accent-tint); }
+#main-pane.file-drop { outline: 2px dashed var(--accent); outline-offset: -6px; }
+
+/* Import playlist: From Spotify | From a folder */
+.seg.import-from { margin-bottom: 12px; }
+.seg.import-from button { padding: 6px 16px; font-weight: 600; }
+
+/* Export: Who's it for? */
+.seg.export-who { margin-bottom: 12px; }
+.seg.export-who button { padding: 6px 18px; font-weight: 600; }
+.export-pane label.row { margin: 6px 0; }
+.export-crates { max-height: 220px; overflow-y: auto; margin: 6px 0 10px; }
+.export-crates .item { gap: 8px; }
+
+/* Opening a DJ Crate file: the review */
+.review-group { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 10px 0; max-height: 260px; overflow-y: auto; }
+.review-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.review-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; border-top: 1px solid var(--line); }
+.review-row select, .review-head select { flex: none; }
+
+/* Hidden crates, listed under Hidden in the sidebar */
+.nav-item.hidden-crate { padding-left: 26px; opacity: .7; }
+.nav-item.hidden-crate:hover, .nav-item.hidden-crate.active { opacity: 1; }
+
+/* Export window: clear sections, options at normal size */
+.export-section { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 12px; }
+.export-section h4 { margin: 0 0 8px; font-size: 13px; }
+.export-section p { margin: 6px 0; }
+.export-opt { cursor: pointer; margin: 6px 0; }
+
+/* The open library, at the top of the sidebar: plain text, click to change library */
+.lib-name { background: none; border: 0; padding: 2px 4px 6px; cursor: pointer; color: var(--text); font: inherit; text-align: left;
+  display: flex; align-items: baseline; gap: 6px; min-width: 0; width: 100%; white-space: nowrap; }
+.lib-name .lib-name-text { font-weight: 700; font-size: 14px; flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
+.lib-name .lib-pill-path { font-size: 11.5px; flex: 1; min-width: 0; max-width: none; }
+.lib-name:hover .lib-name-text { text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.lib-name.read-only .lib-name-text { color: var(--yellow); }

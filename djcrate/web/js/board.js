@@ -1,5 +1,5 @@
 // Node board: a pannable/zoomable canvas of cards with in/out ports and curved
-// wires (like a visual-scripting editor). Used by Cutting and Set Setter.
+// wires (like a visual-scripting editor). Used by song boards and sets (Boards).
 //
 // The host owns the data: it calls setData({nodes, edges}) and reacts to events
 // (onConnect, onMove, onDelete, onSelect, onOpen). Each node supplies its own
@@ -24,6 +24,7 @@ export class Board {
     this.pan = { x: 0, y: 0 };
     this.zoom = 1;
     this.selected = null;     // { type: "node"|"edge", key }
+    this.multi = new Set();   // node keys picked with the selection box (or Shift-click), moved and deleted together
 
     this.root = h("div", { class: "board", tabindex: "0" });
     this.layer = h("div", { class: "board-layer" });
@@ -52,7 +53,18 @@ export class Board {
       h("button", { class: "btn small", title: "Fit everything on screen", onclick: () => this.fit() }, "Fit")));
     container.replaceChildren(this.root);
     this._wire();
-    new ResizeObserver(() => this.drawWires()).observe(this.root);
+    this._ro = new ResizeObserver(() => this.drawWires());
+    this._ro.observe(this.root);
+  }
+
+  // Call before throwing the board away: drops the window listeners and the ResizeObserver.
+  destroy() {
+    window.removeEventListener("mousemove", this._onMouseMove);
+    window.removeEventListener("mouseup", this._onMouseUp);
+    window.removeEventListener("keydown", this._onKey);
+    window.removeEventListener("keyup", this._onKey);
+    this._ro.disconnect();
+    this.root.remove();
   }
 
   // ------------------------------------------------ data
@@ -74,6 +86,7 @@ export class Board {
       if (!seen.has(key)) { entry.el.remove(); this.nodes.delete(key); }
     }
     this.edges = edges;
+    for (const key of this.multi) if (!this.nodes.has(key)) this.multi.delete(key);
     if (this.selected && !this._exists(this.selected)) this.select(null);
     this.drawWires();
     if (!keepView) this.fit();
@@ -87,7 +100,7 @@ export class Board {
     const n = entry.data;
     const el = entry.el;
     el.className = `bnode bnode-k-${n.kind}${n.ghost ? " ghost" : ""}${n.center ? " center" : ""}${n.cls ? ` ${n.cls}` : ""}` +
-      `${this.selected?.type === "node" && this.selected.key === n.key ? " selected" : ""}`;
+      `${(this.selected?.type === "node" && this.selected.key === n.key) || this.multi.has(n.key) ? " selected" : ""}`;
     el.dataset.key = n.key;
     el.style.left = `${n.x}px`;
     el.style.top = `${n.y}px`;
@@ -193,11 +206,33 @@ export class Board {
 
   select(sel) {
     this.selected = sel;
-    for (const entry of this.nodes.values()) {
-      entry.el.classList.toggle("selected", sel?.type === "node" && sel.key === entry.data.key);
-    }
+    this.multi.clear();
+    this._markSelected();
     this.drawWires();
     this.handlers.onSelect?.(sel);
+  }
+
+  // Several cards at once (selection box, Shift-click). One card counts as a normal selection.
+  selectMany(keys) {
+    const list = [...keys].filter((k) => this.nodes.has(k) && this.nodes.get(k).data.pickable !== false);
+    if (list.length === 1) return this.select({ type: "node", key: list[0] });
+    this.selected = null;
+    this.multi = new Set(list);
+    this._markSelected();
+    this.drawWires();
+    this.handlers.onSelect?.(null);   // the hosts' toolbars are for one thing; Delete and moving work on all
+  }
+
+  _markSelected() {
+    for (const entry of this.nodes.values()) {
+      const key = entry.data.key;
+      entry.el.classList.toggle("selected", (this.selected?.type === "node" && this.selected.key === key) || this.multi.has(key));
+    }
+  }
+
+  _picked() {   // the node keys a move or Delete applies to
+    if (this.multi.size) return [...this.multi];
+    return this.selected?.type === "node" ? [this.selected.key] : [];
   }
 
   // ------------------------------------------------ input
@@ -206,8 +241,28 @@ export class Board {
     const root = this.root;
     let drag = null;
 
+    // Moving around: two-finger scroll, or hold Space (or the middle button) and drag.
+    this._onKey = (e) => {
+      if (e.key !== " " || e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+      if (e.type === "keydown" && !root.matches(":hover")) return;
+      this.spaceDown = e.type === "keydown";
+      root.classList.toggle("can-pan", this.spaceDown);
+      if (this.spaceDown) e.preventDefault();
+    };
+    window.addEventListener("keydown", this._onKey);
+    window.addEventListener("keyup", this._onKey);
+    const marquee = h("div", { class: "board-marquee", hidden: true });
+    root.prepend(marquee);   // first, so it's drawn behind the cards and wires
+
     root.addEventListener("mousedown", (e) => {
+      if (e.button === 1 || (e.button === 0 && this.spaceDown)) {
+        e.preventDefault();
+        drag = { type: "pan", sx: e.clientX, sy: e.clientY, ox: this.pan.x, oy: this.pan.y, moved: true };
+        root.classList.add("panning");
+        return;
+      }
       if (e.button !== 0) return;
+      if (e.target.closest(".board-controls")) return;
       const port = e.target.closest(".port");
       const nodeEl = e.target.closest(".bnode");
       if (port && port.dataset.port === "out") {
@@ -217,30 +272,59 @@ export class Board {
       }
       if (nodeEl) {
         if (e.target.closest("input, textarea, button, select, a, [contenteditable]")) return;
-        const entry = this.nodes.get(nodeEl.dataset.key);
-        drag = { type: "node", key: nodeEl.dataset.key, sx: e.clientX, sy: e.clientY, ox: entry.data.x, oy: entry.data.y, moved: false };
+        const key = nodeEl.dataset.key;
+        if (e.shiftKey) {   // Shift-click: add it to (or take it out of) the selection
+          const keys = new Set(this._picked());
+          keys.has(key) ? keys.delete(key) : keys.add(key);
+          this.selectMany(keys);
+          return;
+        }
+        // Dragging one of several selected cards moves them all.
+        const group = this.multi.has(key) ? [...this.multi] : [key];
+        const from = group.map((k) => ({ key: k, x: this.nodes.get(k).data.x, y: this.nodes.get(k).data.y }));
+        drag = { type: "node", key, from, sx: e.clientX, sy: e.clientY, moved: false };
         return;
       }
-      drag = { type: "pan", sx: e.clientX, sy: e.clientY, ox: this.pan.x, oy: this.pan.y, moved: false };
-      root.classList.add("panning");
+      // Empty space: draw a box to select the cards inside it (Shift keeps what was already selected).
+      drag = { type: "box", sx: e.clientX, sy: e.clientY, moved: false, base: e.shiftKey ? new Set(this._picked()) : new Set() };
     });
 
-    window.addEventListener("mousemove", (e) => {
+    this._onMouseMove = (e) => {
       if (!drag) return;
       if (drag.type === "pan") {
         this.pan.x = drag.ox + (e.clientX - drag.sx);
         this.pan.y = drag.oy + (e.clientY - drag.sy);
         drag.moved = drag.moved || Math.abs(e.clientX - drag.sx) + Math.abs(e.clientY - drag.sy) > 3;
         this._applyView();
+      } else if (drag.type === "box") {
+        if (!drag.moved && Math.abs(e.clientX - drag.sx) + Math.abs(e.clientY - drag.sy) < 4) return;
+        drag.moved = true;
+        const r = root.getBoundingClientRect();
+        const x0 = Math.min(drag.sx, e.clientX), x1 = Math.max(drag.sx, e.clientX);
+        const y0 = Math.min(drag.sy, e.clientY), y1 = Math.max(drag.sy, e.clientY);
+        Object.assign(marquee.style, { left: `${x0 - r.left}px`, top: `${y0 - r.top}px`, width: `${x1 - x0}px`, height: `${y1 - y0}px` });
+        marquee.hidden = false;
+        const hits = new Set(drag.base);
+        for (const [key, entry] of this.nodes) {
+          if (entry.data.pickable === false) continue;   // e.g. Sets' ghost cards: they're not on the board yet
+          const b = entry.el.getBoundingClientRect();
+          if (b.right > x0 && b.left < x1 && b.bottom > y0 && b.top < y1) hits.add(key);
+        }
+        this.selected = null;
+        this.multi = hits;
+        this._markSelected();
       } else if (drag.type === "node") {
         const dx = (e.clientX - drag.sx) / this.zoom, dy = (e.clientY - drag.sy) / this.zoom;
         if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
         drag.moved = true;
-        const entry = this.nodes.get(drag.key);
-        entry.data.x = Math.round(drag.ox + dx);
-        entry.data.y = Math.round(drag.oy + dy);
-        entry.el.style.left = `${entry.data.x}px`;
-        entry.el.style.top = `${entry.data.y}px`;
+        for (const f of drag.from) {
+          const entry = this.nodes.get(f.key);
+          if (!entry) continue; // the node went away mid-drag
+          entry.data.x = Math.round(f.x + dx);
+          entry.data.y = Math.round(f.y + dy);
+          entry.el.style.left = `${entry.data.x}px`;
+          entry.el.style.top = `${entry.data.y}px`;
+        }
         this.drawWires();
       } else if (drag.type === "wire") {
         const p = this.toBoard(e.clientX, e.clientY);
@@ -249,20 +333,27 @@ export class Board {
         const over = document.elementFromPoint(e.clientX, e.clientY)?.closest(".bnode");
         if (over && over.dataset.key !== drag.from) over.classList.add("drop-ok");
       }
-    });
+    };
+    window.addEventListener("mousemove", this._onMouseMove);
 
-    window.addEventListener("mouseup", (e) => {
+    this._onMouseUp = (e) => {
       if (!drag) return;
       const d = drag;
       drag = null;
       root.classList.remove("panning");
-      if (d.type === "pan" && !d.moved) this.select(null);
+      if (d.type === "box") {
+        marquee.hidden = true;
+        if (!d.moved) this.select(null);          // a plain click on empty space clears the selection
+        else this.selectMany(this.multi);
+      }
       if (d.type === "node") {
         if (d.moved) {
-          const entry = this.nodes.get(d.key);
-          this.handlers.onMove?.(entry.data, entry.data.x, entry.data.y);
-        } else {
-          this.select({ type: "node", key: d.key });
+          for (const f of d.from) {
+            const entry = this.nodes.get(f.key);
+            if (entry) this.handlers.onMove?.(entry.data, entry.data.x, entry.data.y);
+          }
+        } else if (this.nodes.has(d.key)) {
+          this.select({ type: "node", key: d.key });   // a click (also on one of several): just that one
         }
       }
       if (d.type === "wire") {
@@ -274,7 +365,8 @@ export class Board {
           this.handlers.onConnect?.(d.from, null, { ...this.toBoard(e.clientX, e.clientY), clientX: e.clientX, clientY: e.clientY });
         }
       }
-    });
+    };
+    window.addEventListener("mouseup", this._onMouseUp);
 
     root.addEventListener("dblclick", (e) => {
       const nodeEl = e.target.closest(".bnode");
@@ -294,12 +386,21 @@ export class Board {
     }, { passive: false });
 
     root.addEventListener("keydown", (e) => {
-      if (e.target.closest("input, textarea, [contenteditable]")) return;
-      if ((e.key === "Delete" || e.key === "Backspace") && this.selected) {
-        e.preventDefault();
-        this.handlers.onDelete?.(this.selected);
+      // Keys typed in a field, or Backspace on a focused button, aren't meant for the board.
+      if (e.target.closest("input, textarea, select, [contenteditable]")) return;
+      if (e.key === "Delete" || (e.key === "Backspace" && !e.target.closest("button"))) {
+        if (this.multi.size) {
+          e.preventDefault();
+          const keys = [...this.multi];
+          this.select(null);
+          for (const key of keys) this.handlers.onDelete?.({ type: "node", key, many: true });
+        } else if (this.selected) {
+          e.preventDefault();
+          this.handlers.onDelete?.(this.selected);
+        }
       }
       if (e.key === "Escape") this.select(null);
+      if (e.key === "a" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); this.selectMany(this.nodes.keys()); }
     });
     root.addEventListener("mousedown", () => { if (!document.activeElement?.closest?.("input, textarea")) root.focus({ preventScroll: true }); });
   }

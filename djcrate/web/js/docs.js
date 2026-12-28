@@ -1,6 +1,6 @@
 // Docs tab: a plain HTML fragment (docs.html) shipped with the app, so it works offline.
 
-import { api } from "./api.js";
+import { post } from "./api.js";
 import { emit } from "./store.js";
 import { h } from "./ui.js";
 
@@ -38,7 +38,7 @@ export async function showDocs() {
     const href = a.getAttribute("href") || "";
     if (a.dataset.tab) emit("show-tab", a.dataset.tab);
     else if (href.startsWith("#")) article.querySelector(href)?.scrollIntoView({ behavior: "smooth", block: "start" });
-    else if (/^https?:/.test(href)) api("POST", "/api/open_url", { url: a.href });
+    else if (/^https?:/.test(href)) post("/api/open_url", { url: a.href });
   });
   root().replaceChildren(h("div", { class: "docs-wrap" }, toc, article));
   loaded = true;

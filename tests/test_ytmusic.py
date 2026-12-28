@@ -9,6 +9,7 @@ from djcrate import cleancheck, db, yt_search, ytmusic
 
 CLEAN, EXPL, OTHER = "UE10URP4d5I", "v54io9f0Wfk", "C4Fc4WJv5J0"
 E_BADGE = [{"musicInlineBadgeRenderer": {"icon": {"iconType": "MUSIC_EXPLICIT_BADGE"}}}]
+REAL_POST = ytmusic.Client.post   # captured before conftest swaps it for an "offline" fake
 
 
 def nav(page):
@@ -341,3 +342,74 @@ def test_migration_repairs_swaps_whose_download_never_finished(tmp_path, monkeyp
     assert rows[1]["source_url"] == clean and rows[1]["clean_check"] is None   # back to the file's own link, to be re-checked
     assert rows[2]["source_url"] == expl and rows[3]["source_url"] == expl     # a finished swap / no file: left alone
     assert conn.execute("SELECT status FROM jobs WHERE track_id = 1").fetchone()[0] == "dismissed"
+
+
+def http_client(status, body=b"{}"):
+    """A real Client whose HTTP answers come from a fake transport (no network)."""
+    import httpx
+    return ytmusic.Client(httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(status, content=body))))
+
+
+@pytest.mark.parametrize("status", [403, 429, 503])
+def test_pushback_raises_and_is_not_cached(monkeypatch, status):
+    monkeypatch.setattr(ytmusic.Client, "post", REAL_POST)
+    with pytest.raises(ytmusic.YTMError):
+        ytmusic.search_songs("Future The Percocet", http_client(status))
+    assert ytmusic._search_cache == {}
+
+
+def test_unusable_answer_is_not_saved_as_no_results(monkeypatch):
+    monkeypatch.setattr(ytmusic.Client, "post", REAL_POST)
+    for cl in (http_client(400), http_client(200, b"not json")):
+        with pytest.raises(ytmusic.YTMError):
+            ytmusic.search_songs("Future The Percocet", cl)
+    assert ytmusic._search_cache == {}
+
+
+def test_403_never_stores_no_explicit(client, lib, monkeypatch):
+    def fake(self, endpoint, body):
+        if endpoint == "next":
+            return VIDEOS[CLEAN]
+        raise ytmusic.YTMError("YouTube Music answered 403")
+    monkeypatch.setattr(ytmusic.Client, "post", fake)
+    tid = add(client, f"https://youtu.be/{CLEAN}")
+    checker = cleancheck.Checker(lib)
+    assert checker.step() is False and checker.paused
+    assert lib.conn().execute("SELECT clean_check FROM tracks WHERE id = ?", (tid,)).fetchone()[0] is None and cleancheck.due_count(lib.conn()) == 1
+
+
+def test_search_ahead_backs_off_youtube_music(client, lib, monkeypatch):
+    calls = []
+
+    def down(self, endpoint, body):
+        calls.append(endpoint)
+        raise ytmusic.YTMError("YouTube Music answered 403")
+    monkeypatch.setattr(ytmusic.Client, "post", down)
+    entries = {"entries": [{"id": CLEAN, "title": "x", "channel": "Future", "duration": 150}]}
+    monkeypatch.setattr(yt_search.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, json.dumps(entries), ""))
+    ids = [client.post("/api/tracks", json={"title": f"Song {i}", "artists": "Future"}).json()["track"]["id"] for i in range(2)]
+    pre = yt_search.Prefetcher(lib)
+    pre.request(ids, 3)
+    assert pre.step() and pre.step()
+    assert calls == ["search"] and pre.ytm_paused_until > 0   # tried once, then left YouTube Music alone
+    assert all(yt_search.cached(lib.conn(), db.get_track(lib.conn(), t)) for t in ids)   # YouTube searches went on
+
+
+def test_search_ahead_drops_ids_from_another_library(client, lib, monkeypatch):
+    runs = []
+    monkeypatch.setattr(yt_search.subprocess, "run", lambda *a, **k: runs.append(1))
+    tid = client.post("/api/tracks", json={"title": "Song", "artists": "Future"}).json()["track"]["id"]
+    pre = yt_search.Prefetcher(lib)
+    pre.request([tid, tid], 3)
+    lib.generation += 1   # switched libraries
+    assert pre.step() is False and pre.queue == [] and runs == []
+    pre.request([tid], 3)
+    pre.reset()
+    assert pre.queue == []
+
+
+def test_checker_reset_forgets_last_flag(lib):
+    checker = cleancheck.Checker(lib)
+    checker.last_flag = {"track_id": 1}
+    checker.reset()
+    assert checker.last_flag is None

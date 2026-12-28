@@ -125,7 +125,7 @@ def test_bundle_detection_and_library_default(tmp_path, monkeypatch):
             "'libs': str(config.LIBRARIES_DIR), 'trans': config.TRANSLOCATED, 'path': tools.SEARCH_PATH}))")
     env = {k: v for k, v in os.environ.items() if k not in ("DJCRATE_BUNDLE", "DJCRATE_LIBRARIES_DIR")}
     src = _probe(env, code)
-    assert src["bundled"] is False and src["libs"] == str(config.REPO_DIR / "Libraries")
+    assert src["bundled"] is False and src["libs"].endswith("/Music/DJ Crate")   # same place as the app
 
     app = tmp_path / "DJ Crate.app"
     app_out = _probe({**env, "DJCRATE_BUNDLE": str(app)}, code)
