@@ -51,7 +51,7 @@ READ_ONLY_ALLOWED = (
     "/api/library/switch", "/api/library/retry", "/api/library/take_over", "/api/library/open_read_only",
     "/api/library/auto_relocate/preview", "/api/files/peek", "/api/reveal",
     # Exports only read the library (they write outside it).
-    "/api/export/", "/api/export_folder", "/api/export_library",
+    "/api/export/", "/api/export_folder", "/api/export_library", "/api/rekordbox/libraries",
     # Opening a DJ Crate file: the review only reads; making a new library from it is fine (adding refuses below).
     "/api/import/djcrate/plan", "/api/import/djcrate/apply", "/api/pick", "/api/rekordbox/export/reveal", "/api/open_url", "/api/focus", "/api/tools/", "/api/spotify/login",
     "/api/spotify/cancel_login", "/api/spotify/logout", "/api/errors/clear",
@@ -1670,6 +1670,31 @@ def rekordbox_export(body: RekordboxSendBody, conn=Depends(get_conn)):
     if db.get_setting(conn, "rekordbox_export_on") == "1":
         rekordbox.write_export(state, conn)
     return rekordbox.status(conn)
+
+
+@app.get("/api/rekordbox/libraries")
+def rekordbox_libraries():
+    """The libraries on this Mac, and which go in the Rekordbox file (all, unless unticked)."""
+    out = rekordbox.left_out_libraries()
+    return {"libraries": [{"path": l["path"], "name": l["name"], "exists": l["exists"], "included": l["path"] not in out}
+                          for l in libraries.describe(state.library if state.status == "ok" else None)]}
+
+
+class IncludeLibraryBody(BaseModel):
+    path: str
+    included: bool
+
+
+@app.put("/api/rekordbox/libraries")
+def rekordbox_include_library(body: IncludeLibraryBody):
+    rekordbox.set_library_included(body.path, body.included)
+    if state.status == "ok" and not state.read_only:   # the file follows straight away
+        conn = state.conn()
+        try:
+            rekordbox.write_export(state, conn)
+        finally:
+            conn.close()
+    return rekordbox_libraries()
 
 
 @app.post("/api/rekordbox/export/now")

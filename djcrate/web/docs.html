@@ -147,7 +147,7 @@
 <p>Songs are matched by file path. Only songs whose MP3 is in your DJ Crate library folder match, so songs Rekordbox has from other folders or drives don't count. If the number looks far too low, the XML is probably old: export it again.</p>
 
 <h3 id="faq-playlists">How do my crates, sets, artists and scenes get into Rekordbox?</h3>
-<p>Turn on <b>Send my crates, sets, artists &amp; scenes to Rekordbox</b> in <a href="#" data-tab="settings">Settings → Rekordbox</a>. DJ Crate then keeps <code>DJ Crate for Rekordbox.xml</code> in your library folder up to date by itself. One-time setup in Rekordbox:</p>
+<p>Turn on <b>Send my crates, sets, artists &amp; scenes to Rekordbox</b> in <a href="#" data-tab="settings">Settings → Rekordbox</a>. DJ Crate then keeps <code>~/Music/DJ Crate/DJ Crate for Rekordbox.xml</code> up to date by itself. It's one file for every library on this Mac, each in its own <i>DJ Crate · library</i> folder, so Rekordbox always reads the same file. One-time setup in Rekordbox:</p>
 <ol>
   <li>Preferences → Advanced → Database → rekordbox xml → Imported Library: choose that file.</li>
   <li>Preferences → View → Layout: tick “rekordbox xml” so it shows in the sidebar.</li>
@@ -197,7 +197,7 @@
 <h2 id="export">Export… and DJ Crate files</h2>
 <p><b>Export…</b> (next to + Add track) asks who it's for:</p>
 <ul>
-  <li><b>Rekordbox:</b> the playlists file, with <b>Export now</b>. Besides each library's own file, DJ Crate keeps <code>~/Music/DJ Crate/DJ Crate for Rekordbox.xml</code> with <b>every library</b> on this Mac in it, each in its own <i>DJ Crate · library</i> folder: point Rekordbox at that one (Preferences → Advanced → rekordbox xml) and you never change it when you switch library. A library whose drive isn't plugged in is left out until it's back. Export now works whether or not it keeps itself up to date. <b>Copy to a folder…</b> also copies the songs into a <code>DJ Crate for Rekordbox</code> folder wherever you choose, with an XML pointing at those copies, so that folder works on another computer or a drive. Copying again only updates what changed.</li>
+  <li><b>Rekordbox:</b> the playlists file, with <b>Export now</b>. It's one file, <code>~/Music/DJ Crate/DJ Crate for Rekordbox.xml</code>, with <b>every library</b> on this Mac in it, each in its own <i>DJ Crate · library</i> folder: point Rekordbox at that one (Preferences → Advanced → rekordbox xml) and you never change it when you switch library. A library whose drive isn't plugged in is left out until it's back. Export now works whether or not it keeps itself up to date. <b>Copy to a folder…</b> also copies the songs into a <code>DJ Crate for Rekordbox</code> folder wherever you choose, with an XML pointing at those copies, so that folder works on another computer or a drive. Copying again only updates what changed.</li>
   <li><b>DJ Crate:</b> a <code>.djcrate</code> file another DJ Crate can open: everything, or chosen crates and sets, with your links, notes, mixes, samples, sets, artists and scenes, and the music files (on by default; the size is shown). Never your logins, Spotify Client ID, cookies or settings.</li>
   <li><b>Logic Pro:</b> <code>Crates/</code>, <code>Artists/</code> and <code>Scenes/</code> folders of real copies (or just chosen crates), optionally converted to AIFF. Your library keeps its own files.</li>
 </ul>

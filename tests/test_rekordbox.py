@@ -435,7 +435,7 @@ def test_copy_folder_xml_points_at_the_copies(client, lib, tmp_path):
     assert top.get("Name") == f"DJ Crate · {lib.library.name}"                    # same playlists as the normal export
     normal, _ = build(lib)
     assert [n.get("Name") for n in top.iter("NODE")] == [n.get("Name") for n in normal.find("PLAYLISTS/NODE/NODE").iter("NODE")]
-    rekordbox.write_export(lib, lib.conn())                                         # the library's own file still points at the library
+    rekordbox.write_export(lib, lib.conn())                                         # the Rekordbox file still points at the library
     own = ET.parse(rekordbox.export_path(lib)).getroot()
     assert all(str(lib.library) in rekordbox.location_to_path(t.get("Location")) for t in own.find("COLLECTION"))
 
@@ -552,3 +552,31 @@ def test_a_library_this_version_hasnt_opened_yet_still_goes_in_the_combined_file
     lib.open(first)
     out = rekordbox.write_combined(lib, rekordbox.build_export(lib, lib.conn())[0])
     assert out["left_out"] == [] and out["libraries"] == 2
+
+
+
+def test_only_the_combined_file_is_written(lib):
+    add_song(lib, "Alpha")
+    old = lib.library / rekordbox.EXPORT_NAME
+    old.write_text("an old copy from before")                                          # what earlier versions left in the library
+    rekordbox.write_export(lib, lib.conn())
+    assert not old.exists() and rekordbox.export_path(lib) == rekordbox.combined_path() and rekordbox.combined_path().exists()
+
+
+def test_libraries_can_be_left_out_of_the_file(client, lib, tmp_path):
+    add_song(lib, "Mine")
+    first = lib.library
+    lib.release_lock()
+    test1 = tmp_path / "test-1"
+    test1.mkdir()
+    lib.open(test1)
+    add_song(lib, "Testing")
+    lib.release_lock()
+    lib.open(first)
+    libs = client.get("/api/rekordbox/libraries").json()["libraries"]
+    assert all(l["included"] for l in libs) and len(libs) == 2                     # all in, by default
+    client.put("/api/rekordbox/libraries", json={"path": str(test1), "included": False})
+    names = lambda: {t.get("Name") for t in ET.parse(rekordbox.combined_path()).getroot().find("COLLECTION")}
+    assert names() == {"Mine"}                                                     # the file follows straight away
+    client.put("/api/rekordbox/libraries", json={"path": str(test1), "included": True})
+    assert names() == {"Mine", "Testing"}

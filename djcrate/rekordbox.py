@@ -368,18 +368,22 @@ def write_folder_export(st, conn, dest: Path, where: dict) -> dict:
 
 
 def export_path(st=None) -> Path:
-    return (st or state).library / EXPORT_NAME
+    """The one file Rekordbox reads: every library on this Mac (see combined_path)."""
+    return combined_path()
+
+
+def _old_own_file(st) -> Path:
+    """Where each library used to keep its own copy (before the combined file). Removed when exporting."""
+    return st.library / EXPORT_NAME
 
 
 def write_export(st, conn) -> dict:
     """Rewrite the file only if it changed. Problems land in the summary, not as exceptions."""
     try:
         data, summary = build_export(st, conn)
-        path = export_path(st)
-        if not path.exists() or path.read_bytes() != data:
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_bytes(data)
-            os.replace(tmp, path)
+        combined = write_combined(st, data)   # the one file for every library, which Rekordbox reads
+        summary["combined"] = combined
+        if combined["changed"]:
             summary["at"] = time.time()
             summary["changed"] = True
         else:
@@ -387,11 +391,7 @@ def write_export(st, conn) -> dict:
             summary["at"] = prev.get("at") or time.time()
             summary["changed"] = False
         summary["error"] = None
-        try:   # and the one file for every library, which Rekordbox reads
-            summary["combined"] = write_combined(st, data)
-        except Exception as e:
-            log.exception("Combined Rekordbox export failed")
-            summary["combined"] = {"error": f"Couldn't write the file for all libraries: {e}"}
+        _old_own_file(st).unlink(missing_ok=True)   # only one file now, so Rekordbox can't read a stale one
     except Exception as e:
         log.exception("Rekordbox export failed")
         prev = json.loads(db.get_setting(conn, "rekordbox_export", "{}") or "{}")
@@ -426,8 +426,23 @@ class _Other:
         return p if p.is_absolute() else self.library / p
 
 
+_other_cache: dict = {}   # folder -> (when its database last changed, its export)
+
+
 def _other_export(folder: Path) -> bytes:
-    """Another library's playlists, read without opening it (read-only, no lock, nothing written)."""
+    """Another library's playlists, read without opening it (read-only, no lock, nothing written).
+    Kept until its database changes, so the automatic update doesn't reread every library each time."""
+    db_path = folder / ".djcrate" / "djcrate.db"
+    stamp = tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in (db_path, db_path.with_name("djcrate.db-wal")))
+    hit = _other_cache.get(folder)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    data = _read_other_export(folder)
+    _other_cache[folder] = (stamp, data)
+    return data
+
+
+def _read_other_export(folder: Path) -> bytes:
     import sqlite3
     db_path = folder / ".djcrate" / "djcrate.db"
     conn = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=5)
@@ -438,17 +453,32 @@ def _other_export(folder: Path) -> bytes:
         conn.close()
 
 
+def left_out_libraries() -> set[str]:
+    """Libraries you unticked for the Rekordbox file (Export → Rekordbox). Everything else is in it."""
+    from .config import load_config
+    return set(load_config().get("rekordbox_left_out") or [])
+
+
+def set_library_included(path: str, included: bool) -> None:
+    from .config import update_config
+    out = left_out_libraries()
+    (out.discard if included else out.add)(str(Path(path).expanduser()))
+    update_config(rekordbox_left_out=sorted(out))
+
+
 def write_combined(st, own: bytes) -> dict:
     """Merge this library's export (`own`) with every other library in the list into combined_path().
     Song numbers are made unique across libraries; a file two libraries share is listed once.
     A library that can't be read (drive unplugged, made by an older DJ Crate) is left out and named."""
     from . import libraries
-    parts, left_out = [(st.library, own)], []
+    unticked = left_out_libraries()
+    parts = [] if str(st.library) in unticked else [(st.library, own)]
+    left_out = []
     here = st.library.resolve()
     for item in libraries._recent():
         folder = Path(item["path"])
         try:
-            if folder.resolve() == here or not (folder / ".djcrate" / "djcrate.db").exists():
+            if str(folder) in unticked or folder.resolve() == here or not (folder / ".djcrate" / "djcrate.db").exists():
                 continue
             parts.append((folder, _other_export(folder)))
         except Exception as e:

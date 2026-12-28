@@ -337,7 +337,7 @@ function rekordboxCard(card, rb) {
       : ["My Tags: turn on Rekordbox's setting that adds My Tags to Comments, then export again. ", faq("faq-mytags", "How?")]),
     h("h4", {}, "To Rekordbox: crates, sets, artists & scenes"),
     h("label", { class: "row gap", style: { cursor: "pointer" } }, toggle, "Send my crates, sets, artists & scenes to Rekordbox"),
-    h("p", { class: "muted small" }, "DJ Crate keeps ", h("code", {}, "DJ Crate for Rekordbox.xml"), " in your library folder up to date by itself: a playlist for every crate, set, artist and scene. In Rekordbox, right-click a folder under rekordbox xml → Import Playlist to import it all at once. Only playlists are sent, never BPM, key, grids, cues or tags. ",
+    h("p", { class: "muted small" }, "DJ Crate keeps ", h("code", {}, "~/Music/DJ Crate/DJ Crate for Rekordbox.xml"), " (one file for every library on this Mac) up to date by itself: a playlist for every crate, set, artist and scene. In Rekordbox, right-click a folder under rekordbox xml → Import Playlist to import it all at once. Only playlists are sent, never BPM, key, grids, cues or tags. ",
       faq("faq-playlists", "One-time setup in Rekordbox")),
     outStatus ? h("p", {}, outStatus) : null,
     ex.on ? h("div", { class: "line" },

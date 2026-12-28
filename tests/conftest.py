@@ -74,6 +74,16 @@ def make_mp3(tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def own_config(monkeypatch, tmp_path):
+    """Each test has its own settings file, library list and combined Rekordbox file."""
+    from djcrate import config
+    support = tmp_path / "_support"
+    monkeypatch.setattr(config, "APP_SUPPORT_DIR", support)
+    monkeypatch.setattr(config, "CONFIG_PATH", support / "config.json")
+    monkeypatch.setattr(config, "LIBRARIES_DIR", tmp_path / "_libraries")
+
+
+@pytest.fixture(autouse=True)
 def no_youtube_music(monkeypatch):
     """Tests never talk to YouTube Music; tests that need answers fake Client.post."""
     from djcrate import ytmusic
