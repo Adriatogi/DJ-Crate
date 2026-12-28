@@ -529,3 +529,26 @@ def test_one_file_holds_every_library(client, lib, tmp_path, monkeypatch):
     key = sam_peak.find("TRACK").get("Key")
     assert next(t for t in tracks if t.get("TrackID") == key).get("Name") == "Theirs"   # playlists point at the right songs
     assert shared
+
+
+def test_a_library_this_version_hasnt_opened_yet_still_goes_in_the_combined_file(lib, tmp_path, monkeypatch):
+    import sqlite3
+    from djcrate import config, libraries
+    monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "config.json")
+    monkeypatch.setattr(config, "APP_SUPPORT_DIR", tmp_path)
+    first = lib.library
+    libraries.remember(first)
+    lib.release_lock()
+    old = tmp_path / "dani_library"
+    old.mkdir()
+    lib.open(old)
+    add_song(lib, "Dani's song")
+    lib.release_lock()
+    c = sqlite3.connect(old / ".djcrate" / "djcrate.db")
+    c.execute("ALTER TABLE crates DROP COLUMN hidden_at")                     # as made by an older DJ Crate
+    c.execute("ALTER TABLE tracks DROP COLUMN hidden_by_crate")
+    c.commit()
+    c.close()
+    lib.open(first)
+    out = rekordbox.write_combined(lib, rekordbox.build_export(lib, lib.conn())[0])
+    assert out["left_out"] == [] and out["libraries"] == 2

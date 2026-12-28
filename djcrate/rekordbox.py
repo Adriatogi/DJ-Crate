@@ -217,7 +217,8 @@ def _tree(conn, parent_id, ids: dict, skipped: list, counts: dict, with_hidden: 
     out = []
     q = "SELECT * FROM crates WHERE parent_id IS ? ORDER BY position, id"
     for c in conn.execute(q, (parent_id,)).fetchall():
-        if c["hidden_at"] and not with_hidden:
+        # (a library this version hasn't opened yet has no hidden crates: read for the combined file as it is)
+        if "hidden_at" in c.keys() and c["hidden_at"] and not with_hidden:
             continue
         if c["kind"] == "folder":
             kids = _tree(conn, c["id"], ids, skipped, counts, with_hidden)
@@ -451,7 +452,7 @@ def write_combined(st, own: bytes) -> dict:
                 continue
             parts.append((folder, _other_export(folder)))
         except Exception as e:
-            log.info("Left %s out of the combined Rekordbox file: %s", folder, e)
+            log.warning("Left %s out of the combined Rekordbox file: %s", folder, e)
             left_out.append(folder.name)
     root = ET.Element("DJ_PLAYLISTS", Version="1.0.0")
     ET.SubElement(root, "PRODUCT", Name="DJ Crate", Version=__version__, Company="")
