@@ -1699,7 +1699,7 @@ def rekordbox_include_library(body: IncludeLibraryBody):
 
 @app.post("/api/rekordbox/export/now")
 def rekordbox_export_now(conn=Depends(get_conn)):
-    """Write `DJ Crate for Rekordbox.xml` right now (Export → Rekordbox → Export now). Works whether or not
+    """Write `dj_crate.xml` right now (Export → Rekordbox → Export now). Works whether or not
     "keep it up to date by itself" is on, and doesn't change that switch."""
     result = rekordbox.write_export(state, conn)
     return {**rekordbox.status(conn), "changed": bool(result.get("changed")), "error": result.get("error")}
@@ -2259,7 +2259,7 @@ class RekordboxFolderBody(BaseModel):
 @app.post("/api/export/rekordbox_folder")
 def export_rekordbox_folder(body: RekordboxFolderBody, conn=Depends(get_conn)):
     """Export → Rekordbox → Copy the songs to a folder: copies of every song the XML includes, in
-    <folder>/Music/, and a `DJ Crate for Rekordbox.xml` in the folder that points at those copies, so the
+    <folder>/Music/, and a `dj_crate.xml` in the folder that points at those copies, so the
     folder works on its own (another computer, a drive). Again into the same folder: only what changed."""
     dest = Path(body.dest).expanduser()
     if not dest.is_dir():

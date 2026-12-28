@@ -557,9 +557,13 @@ def test_a_library_this_version_hasnt_opened_yet_still_goes_in_the_combined_file
 
 def test_only_the_combined_file_is_written(lib):
     add_song(lib, "Alpha")
-    old = lib.library / rekordbox.EXPORT_NAME
+    old = lib.library / rekordbox.OLD_EXPORT_NAME
     old.write_text("an old copy from before")                                          # what earlier versions left in the library
+    old_combined = rekordbox.combined_path().with_name(rekordbox.OLD_EXPORT_NAME)
+    old_combined.parent.mkdir(parents=True, exist_ok=True)
+    old_combined.write_text("the old combined name")
     rekordbox.write_export(lib, lib.conn())
+    assert rekordbox.combined_path().name == "dj_crate.xml" and not old_combined.exists()
     assert not old.exists() and rekordbox.export_path(lib) == rekordbox.combined_path() and rekordbox.combined_path().exists()
 
 

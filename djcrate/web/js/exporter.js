@@ -112,7 +112,7 @@ function folderPane(pane, m) {
     h("p", { style: { marginTop: 0 } }, "Copies of your songs plus a Rekordbox file that points at those copies, so the folder works on its own: on another computer, or a USB drive."),
     section("What you get",
       h("p", { class: "muted small" }, "In the folder you choose, a ", h("code", {}, "DJ Crate for Rekordbox"), " folder with ", h("code", {}, "Music/"),
-        " and ", h("code", {}, "DJ Crate for Rekordbox.xml"), ". On the other computer, point Rekordbox at that XML. ",
+        " and ", h("code", {}, "dj_crate.xml"), ". On the other computer, point Rekordbox at that XML. ",
         "Copying into the same folder again only updates what changed, and never touches your own files there.")));
   m.setButtons([{ label: "Close" }, {
     label: "Choose folder and copy", kind: "primary", fn: async () => {

@@ -3,7 +3,7 @@
 Two files, one per direction:
   * `rekordbox.xml`, exported by Rekordbox: DJ Crate reads BPM, key and
     My Tags from it (My Tags only if Rekordbox is set to add them to Comments).
-  * `DJ Crate for Rekordbox.xml`, written by DJ Crate: crates and sets as
+  * `dj_crate.xml`, written by DJ Crate: crates and sets as
     playlists. Rekordbox matches songs by
     file path, so nothing is duplicated. BPM, key, grids and cues are never sent.
 """
@@ -23,7 +23,8 @@ from .state import state
 
 log = logging.getLogger("djcrate.rekordbox")
 
-EXPORT_NAME = "DJ Crate for Rekordbox.xml"
+EXPORT_NAME = "dj_crate.xml"
+OLD_EXPORT_NAME = "DJ Crate for Rekordbox.xml"   # the name before 1.1; removed when exporting
 COPY_FOLDER = "DJ Crate for Rekordbox"   # Export → Rekordbox → Copy the songs to a folder: DJ Crate's own folder in the one you pick
 WATCH_SECONDS = 10
 
@@ -244,7 +245,7 @@ def _playlist(name: str, track_ids: list) -> ET.Element:
 
 
 def build_export(st, conn, locations: dict | None = None) -> tuple[bytes, dict]:
-    """The whole `DJ Crate for Rekordbox.xml`: downloaded songs, crates, and sets.
+    """The whole `dj_crate.xml`: downloaded songs, crates, and sets.
     locations: song id -> the file to point at instead of the library's (a folder of copies)."""
     # Songs in the Trash or hidden aren't sent (DJ Crate treats them as gone), unless hidden crates go too.
     with_hidden = include_hidden(conn)
@@ -374,7 +375,7 @@ def export_path(st=None) -> Path:
 
 def _old_own_file(st) -> Path:
     """Where each library used to keep its own copy (before the combined file). Removed when exporting."""
-    return st.library / EXPORT_NAME
+    return st.library / OLD_EXPORT_NAME
 
 
 def write_export(st, conn) -> dict:
@@ -391,7 +392,9 @@ def write_export(st, conn) -> dict:
             summary["at"] = prev.get("at") or time.time()
             summary["changed"] = False
         summary["error"] = None
-        _old_own_file(st).unlink(missing_ok=True)   # only one file now, so Rekordbox can't read a stale one
+        # Only one file now, so Rekordbox can't read a stale one: the library's old copy, and the old combined name.
+        _old_own_file(st).unlink(missing_ok=True)
+        combined_path().with_name(OLD_EXPORT_NAME).unlink(missing_ok=True)
     except Exception as e:
         log.exception("Rekordbox export failed")
         prev = json.loads(db.get_setting(conn, "rekordbox_export", "{}") or "{}")
@@ -408,7 +411,7 @@ _combined_lock = _threading.Lock()
 
 
 def combined_path() -> Path:
-    """`~/Music/DJ Crate/DJ Crate for Rekordbox.xml`: every library on this Mac in one file, each in its own
+    """`~/Music/DJ Crate/dj_crate.xml`: every library on this Mac in one file, each in its own
     "DJ Crate · <library>" folder, so Rekordbox keeps reading the same file whichever library you're in."""
     from .config import LIBRARIES_DIR
     return LIBRARIES_DIR / EXPORT_NAME
