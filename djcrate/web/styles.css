@@ -241,6 +241,7 @@ table#tracks { width: 100%; border-collapse: collapse; table-layout: fixed; } /*
 .field { margin-bottom: 10px; }
 .field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; font-weight: 600; }
 .field input, .field select { width: 100%; }
+.field input[type=checkbox], .field input[type=radio] { width: auto; flex: none; }   /* ticks stay ticks, not full-width bars */
 .kv { display: grid; grid-template-columns: 110px 1fr; gap: 4px 8px; font-size: 12px; margin: 10px 0; }
 .kv .k { color: var(--muted); }
 .kv .v { overflow-wrap: anywhere; }
